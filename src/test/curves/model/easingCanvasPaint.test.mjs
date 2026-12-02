@@ -261,7 +261,7 @@ test("a unit line only appears for the side that overshoots", () => {
     ((value - window.minimum) / (window.maximum - window.minimum)) *
       (EASING_PLOT.bottom - EASING_PLOT.top);
 
-  // A draft inside ±1 draws nothing: the frame edges already are the limits.
+  // A draft inside 0..1 draws nothing: the frame edges already are the limits.
   const inside = recordingSurface();
   drawEasingUnitLines(inside.surface, yOf, [0.4, 0.9]);
   assert.equal(inside.strokes.length, 0, "an in-range draft needs no limit line");
@@ -279,7 +279,7 @@ test("a unit line only appears for the side that overshoots", () => {
   assert.ok(Math.abs(high.strokes[0].y - yOf(1)) < 1e-9, "the line sits at y = 1");
 
   // Both sides overshoot, so both lines appear: +1 is painted first and sits
-  // above -1.
+  // above 0.
   const both = recordingSurface();
   drawEasingUnitLines(both.surface, yOf, [-1.4, 1.6]);
   assert.equal(both.strokes.length, 2);
