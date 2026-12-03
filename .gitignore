@@ -3,7 +3,8 @@ docs-site-dist/
 release/
 node_modules/
 *.log
-.agents/
+.agents/*
+!.agents/environment.json
 .local-tools/
 .scratch/
 .commandcode/
