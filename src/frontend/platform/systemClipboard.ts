@@ -10,6 +10,19 @@ export function systemClipboard(): SystemClipboard | null {
     return null;
   }
   return {
+    async canReadSilently() {
+      if (typeof navigator.permissions?.query !== "function") {
+        return false;
+      }
+      try {
+        const status = await navigator.permissions.query({
+          name: "clipboard-read" as PermissionName,
+        });
+        return status.state === "granted";
+      } catch {
+        return false;
+      }
+    },
     readText: () => navigator.clipboard.readText(),
     writeText: (text) => navigator.clipboard.writeText(text),
   };

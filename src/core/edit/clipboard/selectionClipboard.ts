@@ -51,7 +51,24 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
   const targetLine = deps.targetLine;
   let observedKey: string | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  let syncGeneration = 0;
   let pendingWrite: Promise<void> = Promise.resolve();
+
+  /** Stops background system clipboard polling and invalidates pending checks. */
+  function stopSystemSync(): void {
+    syncGeneration += 1;
+    if (refreshTimer !== null) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  /** Returns true when a clipboard read failed due to host permission denial. */
+  function isPermissionDeniedError(error: unknown): boolean {
+    const name =
+      typeof error === "object" && error !== null && "name" in error ? String(error.name) : "";
+    return name === "NotAllowedError" || name === "SecurityError";
+  }
 
   /** Turns an unknown failure into a display-safe diagnostic message. */
   const failure = (error: unknown) => errorMessage(error);
@@ -82,8 +99,11 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
     try {
       text = await systemClipboard.readText();
     } catch (error) {
-      // Clipboard reads can be denied outside a user gesture; polling retries
-      // later and paste reports the failure only when it has a useful message.
+      // Stop background polling after a permission denial so hosts never get
+      // flooded with repeated clipboard prompts outside a user gesture.
+      if (!reportFailure && isPermissionDeniedError(error)) {
+        stopSystemSync();
+      }
       if (reportFailure) {
         deps.notify(deps.clipboardReadFailed(failure(error)), "error");
       }
@@ -110,19 +130,42 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
     return true;
   }
 
-  /** Starts silent startup loading and later polling of the system clipboard. */
+  /** Starts silent startup loading and polling only when reads will not prompt. */
   function startSystemSync(): () => void {
-    if (!deps.systemClipboard) {
+    const systemClipboard = deps.systemClipboard;
+    if (!systemClipboard) {
       return () => {};
     }
-    void refreshFromSystem(false);
-    refreshTimer = setInterval(() => {
-      void refreshFromSystem(true);
-    }, 1000);
+    stopSystemSync();
+    const generation = syncGeneration;
+    const begin = () => {
+      if (generation !== syncGeneration) {
+        return;
+      }
+      void refreshFromSystem(false);
+      refreshTimer = setInterval(() => {
+        if (generation !== syncGeneration) {
+          stopSystemSync();
+          return;
+        }
+        void refreshFromSystem(true);
+      }, 1000);
+    };
+    if (typeof systemClipboard.canReadSilently === "function") {
+      void systemClipboard
+        .canReadSilently()
+        .then((allowed) => {
+          if (allowed) {
+            begin();
+          }
+        })
+        .catch(() => {});
+    } else {
+      begin();
+    }
     return () => {
-      if (refreshTimer !== null) {
-        clearInterval(refreshTimer);
-        refreshTimer = null;
+      if (generation === syncGeneration) {
+        stopSystemSync();
       }
     };
   }
