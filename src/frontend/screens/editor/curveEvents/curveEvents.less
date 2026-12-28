@@ -172,6 +172,26 @@
   display: none;
 }
 
+.curve-target-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(84px, 34%);
+  gap: var(--space-1);
+  width: 100%;
+  min-width: 0;
+}
+
+.curve-target-control > .redux-select-shell {
+  min-width: 0;
+}
+
+.curve-inspector .curve-target-note.is-invalid {
+  color: var(--danger);
+}
+
+.curve-inspector .curve-noise-notice {
+  color: var(--warning);
+}
+
 .curve-inspector .redux-segmented.is-block {
   margin: var(--space-1) 0;
 }

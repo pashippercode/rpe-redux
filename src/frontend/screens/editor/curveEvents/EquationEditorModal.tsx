@@ -11,6 +11,7 @@ import { Modal } from "../../../../design/components/modal/Modal.tsx";
 import { t } from "../../../../i18n/index.ts";
 import { EquationEditor } from "./EquationEditor.tsx";
 import { COMMON_EQUATION_FUNCTIONS, EQUATION_VARIABLES } from "./equationSyntax.ts";
+import { curveLocalizedText } from "./target.ts";
 
 export type EquationAxis = "x" | "y";
 
@@ -23,6 +24,8 @@ function needsMultiplication(left: string | undefined, right: string | undefined
 export interface EquationEditorModalProps {
   open: boolean;
   axis: EquationAxis;
+  /** Whether the curve targets judge-line or native noise-area 2D position. */
+  targetKind?: "line" | "noise";
   value: string;
   onChange(value: string): void;
   onClose(): void;
@@ -32,6 +35,7 @@ export interface EquationEditorModalProps {
 export function EquationEditorModal({
   open,
   axis,
+  targetKind = "line",
   value,
   onChange,
   onClose,
@@ -70,15 +74,30 @@ export function EquationEditorModal({
     });
   };
 
+  const modalLabel =
+    targetKind === "noise"
+      ? axis === "x"
+        ? curveLocalizedText(
+            "editorPanels.curvePreview.equationModal.titleNoiseX",
+            "Edit Noise x(t) (px)",
+            "编辑噪域位置 x(t) (px)",
+          )
+        : curveLocalizedText(
+            "editorPanels.curvePreview.equationModal.titleNoiseY",
+            "Edit Noise y(t) (px)",
+            "编辑噪域位置 y(t) (px)",
+          )
+      : t(
+          axis === "x"
+            ? "editorPanels.curvePreview.equationModal.titleX"
+            : "editorPanels.curvePreview.equationModal.titleY",
+        );
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      label={t(
-        axis === "x"
-          ? "editorPanels.curvePreview.equationModal.titleX"
-          : "editorPanels.curvePreview.equationModal.titleY",
-      )}
+      label={modalLabel}
       className="curve-equation-modal"
       actions={
         <>

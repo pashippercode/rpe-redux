@@ -49,6 +49,12 @@ export interface NoiseAreaDrawOptions {
   readonly allowFallback?: boolean;
   /** Caller-owned device pixel ratio used to size the offscreen composition surface. */
   readonly pixelRatio?: number;
+  /**
+   * Optional native `blockAreaList` index filter. When non-null, only listed
+   * native noise areas are rendered and targets outside their lifetime render
+   * in hatched `disabled` preview style so curve authoring never turns blind.
+   */
+  readonly soloNoiseIndices?: ReadonlySet<number> | null;
 }
 
 /** Minimal NoiseField GPU pipeline contract consumed by `NoiseAreaRenderer`. */
@@ -70,7 +76,6 @@ export type NoiseFieldPipelineFactory = (
   invalidate: () => void,
   onError: () => void,
 ) => NoiseFieldPipelineLike;
-
 /** Create one reusable GPU-entry shell; its point arrays are filled per frame. */
 function createMaskEntry(): MutableNoiseMaskEntry {
   return { state: "hidden", invert: false, vertices: [] };
@@ -429,10 +434,14 @@ export class NoiseAreaRenderer {
     if (this.disposed) {
       return false;
     }
+    const soloNoiseIndices = options?.soloNoiseIndices ?? null;
     const areas = this.areaSources;
     areas.length = 0;
     const blockAreas = frame.chart.blockAreaList ?? [];
     for (let blockAreaIndex = 0; blockAreaIndex < blockAreas.length; blockAreaIndex++) {
+      if (soloNoiseIndices !== null && !soloNoiseIndices.has(blockAreaIndex)) {
+        continue;
+      }
       const area = blockAreas[blockAreaIndex];
       const source = areas[areas.length] ?? { area };
       source.area = area;
@@ -440,7 +449,8 @@ export class NoiseAreaRenderer {
       source.blockAreaIndex = blockAreaIndex;
       areas.push(source);
     }
-    for (const [lineIndex, line] of (frame.chart.judgeLineList ?? []).entries()) {
+    const judgeLines = soloNoiseIndices === null ? (frame.chart.judgeLineList ?? []) : [];
+    for (const [lineIndex, line] of judgeLines.entries()) {
       // Most charts have hundreds of ordinary judge lines and no editor noise
       // lines. Do not build a synthetic noise-area chart for those lines just
       // to discover that the settings field is absent.
@@ -511,15 +521,23 @@ export class NoiseAreaRenderer {
         lineIndex === undefined &&
         blockAreaIndex !== undefined &&
         matchesNoiseTransformDraft(activeDraft, area, blockAreaIndex);
-      if (!isDraftTarget && sample.state === "hidden") {
+      const keepVisibleOutOfLifetime =
+        isDraftTarget ||
+        (soloNoiseIndices !== null &&
+          lineIndex === undefined &&
+          blockAreaIndex !== undefined &&
+          soloNoiseIndices.has(blockAreaIndex));
+      if (!keepVisibleOutOfLifetime && sample.state === "hidden") {
         continue;
       }
       const entry = entries[entryCount] ?? createMaskEntry();
       entries[entryCount] = entry;
       entryCount += 1;
-      // Keep the actively dragged noise area visible in hatched disabled style
-      // outside its lifetime so stage transform editing never turns blind.
-      entry.state = isDraftTarget && sample.state === "hidden" ? "disabled" : sample.state;
+      // Keep targeted areas visible in the hatched disabled style while
+      // dragging or authoring curves outside their lifetime so editing never
+      // turns blind.
+      entry.state =
+        keepVisibleOutOfLifetime && sample.state === "hidden" ? "disabled" : sample.state;
       entry.invert = sample.invert;
       entry.color = blockAreaColor(area.color) ?? undefined;
       const sourcePoints = isDraftTarget ? activeDraft.corners : sample.points;

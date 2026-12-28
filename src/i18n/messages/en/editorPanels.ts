@@ -941,6 +941,42 @@ export default {
   "editorPanels.curvePreview.authoring.error.layer": "This event layer is not available.",
   "editorPanels.curvePreview.authoring.error.line": "Select a judge line first.",
   "editorPanels.curvePreview.authoring.error.readonly": "This chart is read-only.",
+  "editorPanels.curvePreview.target.label": "Target",
+  "editorPanels.curvePreview.target.auto": "Auto ({current})",
+  "editorPanels.curvePreview.target.autoOption": "Auto",
+  "editorPanels.curvePreview.target.lineOption": "Line {index}",
+  "editorPanels.curvePreview.target.noiseAll": "All noise areas (#all)",
+  "editorPanels.curvePreview.target.placeholder": "Auto ({current})",
+  "editorPanels.curvePreview.target.placeholderEmpty": "0, #0, #1-3",
+  "editorPanels.curvePreview.target.presetAria": "Choose target preset",
+  "editorPanels.curvePreview.target.noiseSummary": "{count} noise areas · X / Y",
+  "editorPanels.curvePreview.target.noiseSingleSummary": "{label} · X / Y",
+  "editorPanels.curvePreview.target.invalid": "Enter a valid target, e.g. 0, #0, #1-3, #all.",
+  "editorPanels.curvePreview.target.mixed": "Choose either a judge line or noise areas, not both.",
+  "editorPanels.curvePreview.target.noNoise": "This chart has no noise areas yet.",
+  "editorPanels.curvePreview.target.unselectedNoise":
+    "Select a target in Multi-line, or enter 0, #0, #0-3, or #all.",
+  "editorPanels.curvePreview.target.multiLineUnsupported":
+    "Judge-line curve generation writes one line at a time.",
+  "editorPanels.curvePreview.previewNoiseOnly": "Show target noise areas only",
+  "editorPanels.curvePreview.noise.visibilityOutsideLifetime":
+    "Range extends outside the display lifetime of {count} noise area(s).",
+  "editorPanels.curvePreview.noise.visibilityInactive":
+    "{count} noise area(s) have no active interval in this range.",
+  "editorPanels.curvePreview.noise.softEventWarning":
+    "Will generate {count} events across {areas} noise areas.",
+  "editorPanels.curvePreview.noise.generated":
+    "Generated {count} noise curve events across {areas} area(s).",
+  "editorPanels.curvePreview.noise.commitGenerate": "Generate noise curve events",
+  "editorPanels.curvePreview.authoring.error.noiseMissing": "Target noise area not found.",
+  "editorPanels.curvePreview.authoring.error.noiseTooManyEvents":
+    "Too many events in one batch (maximum 16,000). Lower cut density or target fewer areas.",
+  "editorPanels.curvePreview.authoring.error.locked":
+    "One or more target noise areas are locked by another collaborator.",
+  "editorPanels.curvePreview.authoring.error.valuesInvalid":
+    "Curve coordinates contain non-finite or out-of-range values.",
+  "editorPanels.curvePreview.equationModal.titleNoiseX": "Edit Noise x(t) (px)",
+  "editorPanels.curvePreview.equationModal.titleNoiseY": "Edit Noise y(t) (px)",
   "editorPanels.sampling.title": "Sampling",
   "editorPanels.sampling.empty":
     "Select an event to sample its start and end values from the workspace.",
