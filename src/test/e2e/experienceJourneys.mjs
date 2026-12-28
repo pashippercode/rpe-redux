@@ -237,7 +237,10 @@ async function createBlankChart(runner) {
   const opened = await runner
     .waitFor(
       "blank chart open",
-      () => runner.evaluate("(await window.redux.document.state()).value.status === 'open'"),
+      () =>
+        runner.evaluate(
+          "(async () => (await window.redux.document.state()).value.status === 'open')()",
+        ),
       Date.now() + 6000,
     )
     .then(() => true)
@@ -246,7 +249,7 @@ async function createBlankChart(runner) {
     await clickSelector(
       runner,
       '.redux-welcome-floating-new[data-onboarding="new"]',
-      "(await window.redux.document.state()).value.status === 'open'",
+      "(async () => (await window.redux.document.state()).value.status === 'open')()",
     );
   }
   await runner.waitFor(
@@ -333,7 +336,7 @@ export async function experienceFirstChart(runner) {
   );
   await runner.waitFor("unsaved marker after placement", () =>
     runner.evaluate(
-      "document.title.includes('*') && (await window.redux.document.state()).value.dirty === true",
+      "(async () => document.title.includes('*') && (await window.redux.document.state()).value.dirty === true)()",
     ),
   );
 

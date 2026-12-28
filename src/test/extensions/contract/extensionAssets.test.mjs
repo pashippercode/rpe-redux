@@ -30,15 +30,56 @@ test("media asset paths stay relative and use an image extension", () => {
   assert.equal(isSafeAssetPath("https://example.com/pet.png"), false);
 });
 
-test("sandbox routes asset calls through the host extension namespace", () => {
+test("sandbox routes asset, service, and project handle calls through canonical namespaces", () => {
   const sandbox = readFileSync(
     new URL("../../../public/extension-sandbox.html", import.meta.url),
     "utf8",
   );
+  const hostAdapter = readFileSync(
+    new URL("../../../frontend/platform/extensionSandbox.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(sandbox, /extension:\s*\{\s*assets,\s*services,?\s*\}/u);
+  const modulesBlock = sandbox.match(/const modules = \{[\s\S]*?addCleanup\(cleanup\)/u)?.[0] ?? "";
+  assert.ok(modulesBlock.length > 0, "modules block not found in extension-sandbox.html");
+  const modulesWithoutExtension = modulesBlock.replace(/extension:\s*\{[\s\S]*?\},/u, "");
+  assert.doesNotMatch(modulesWithoutExtension, /^\s+assets[,:]/mu);
+  assert.doesNotMatch(modulesWithoutExtension, /^\s+services[,:]/mu);
   for (const method of ["read", "url", "info"]) {
     assert.match(sandbox, new RegExp(`rpc\\(\\"extension\\.assets\\.${method}\\"`));
     assert.doesNotMatch(sandbox, new RegExp(`rpc\\(\\"assets\\.${method}\\"`));
+    assert.match(
+      hostAdapter,
+      new RegExp(
+        `requireExtensionCapability\\(granted,\\s*"assets\\.read",\\s*"extension\\.assets\\.${method}"\\)`,
+      ),
+    );
   }
+  assert.match(
+    hostAdapter,
+    /method\.startsWith\("extension\.assets\."\)\)\s*\{\s*return "assets\.read";/u,
+  );
+  for (const method of [
+    "provide",
+    "resolve",
+    "call",
+    "onChange",
+    "provideData",
+    "readData",
+    "updateData",
+    "onDataChange",
+  ]) {
+    assert.match(sandbox, new RegExp(`rpc\\(\\"extension\\.services\\.${method}\\"`));
+    assert.doesNotMatch(sandbox, new RegExp(`rpc\\(\\"services\\.${method}\\"`));
+  }
+  for (const method of ["provide", "onChange", "provideData", "onDataChange"]) {
+    assert.match(sandbox, new RegExp(`fail\\(error,\\s*\\"extension\\.services\\.${method}\\"\\)`));
+    assert.doesNotMatch(sandbox, new RegExp(`fail\\(error,\\s*\\"services\\.${method}\\"\\)`));
+  }
+  assert.match(sandbox, /value\.__projectDocumentHandle/u);
+  assert.doesNotMatch(sandbox, /__libraryProjectHandle/u);
+  assert.match(sandbox, /rpc\("projectDocument\.call"/u);
+  assert.doesNotMatch(sandbox, /rpc\("libraryProject\.call"/u);
 });
 
 test("asset MIME and data URLs are derived from the declared path", () => {
