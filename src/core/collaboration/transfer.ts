@@ -6,10 +6,12 @@
  * chunks while rejecting a wrong index, wrong final length, or overflow. The
  * caller still verifies the final hash before publishing bytes.
  */
-import { ASSET_CHUNK_BYTES } from "./assets.ts";
+import { ASSET_CHUNK_BYTES, MAX_ASSET_BYTES } from "./assets.ts";
 
 /** Largest JSON header accepted before a binary asset chunk. */
 const MAX_BINARY_HEADER_BYTES = 16 * 1024;
+/** Maximum number of chunks accepted in one asset transfer. */
+const MAX_ASSET_CHUNKS = 65_536;
 
 /** One decoded binary asset message: JSON header plus raw chunk bytes. */
 export interface BinaryAssetFrame {
@@ -113,10 +115,19 @@ export class AssetAssembler {
   private readonly received = new Set<number>();
   private acceptedBytes = 0;
 
-  /** Allocate the final buffer; `size` and `chunkSize` are clamped to safe integers. */
-  constructor(size: number, chunkSize = ASSET_CHUNK_BYTES) {
-    this.size = safeSize(size);
-    this.chunkSize = safeChunkSize(chunkSize);
+  /** Allocate the final buffer; rejects sizes or chunk counts above the transfer caps. */
+  constructor(size: number, chunkSize = ASSET_CHUNK_BYTES, maxBytes = MAX_ASSET_BYTES) {
+    const clampedSize = safeSize(size);
+    const clampedChunkSize = safeChunkSize(chunkSize);
+    if (clampedSize > maxBytes) {
+      throw new RangeError(`Asset size ${clampedSize} exceeds maximum ${maxBytes} bytes`);
+    }
+    const totalChunks = clampedSize === 0 ? 0 : Math.ceil(clampedSize / clampedChunkSize);
+    if (totalChunks > MAX_ASSET_CHUNKS) {
+      throw new RangeError(`Asset chunk count ${totalChunks} exceeds maximum ${MAX_ASSET_CHUNKS}`);
+    }
+    this.size = clampedSize;
+    this.chunkSize = clampedChunkSize;
     this.bytes = new Uint8Array(this.size);
   }
 

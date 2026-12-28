@@ -333,27 +333,50 @@ test("the temporal index keeps a dense playback query bounded", () => {
     judgeLineList: [{ id: "dense-line", eventLayers: [{ moveXEvents: events }] }],
   };
   const index = createTemporalChartIndex(chart);
-  const window = readIndexedWindow(index, "events", { fromBeat: 45_000, toBeat: 45_001 }, 8);
+  const maxLogSteps = Math.ceil(Math.log2(events.length + 1));
+  const windowStats = { binarySearchSteps: 0, scannedEntries: 0 };
+  const window = readIndexedWindow(
+    index,
+    "events",
+    { fromBeat: 45_000, toBeat: 45_001 },
+    8,
+    windowStats,
+  );
   assert.equal(window.items.length, 2);
   assert.equal(window.truncated, false);
+  assert.ok(
+    windowStats.binarySearchSteps > 0 && windowStats.binarySearchSteps <= maxLogSteps * 2,
+    `window lookup exceeded logarithmic search steps: ${windowStats.binarySearchSteps} > ${maxLogSteps * 2}`,
+  );
+  assert.ok(
+    windowStats.scannedEntries <= 4,
+    `window lookup scanned too many entries: ${windowStats.scannedEntries}`,
+  );
 
-  const durations = [];
+  let maxBinarySearchSteps = 0;
+  let maxScannedEntries = 0;
   for (let probe = 0; probe < 60; probe += 1) {
-    const started = performance.now();
-    const result = queryIndexedChartAtTime(index, {
-      surface: "preview",
-      time: { beat: [probe * 1000, 0, 1] },
-      lineIndex: 0,
-      eventLayer: 0,
-      include: ["event"],
-      eventTypes: ["moveXEvents"],
-      limit: 8,
-    });
-    durations.push(performance.now() - started);
+    const stats = { binarySearchSteps: 0, scannedEntries: 0 };
+    const result = queryIndexedChartAtTime(
+      index,
+      {
+        surface: "preview",
+        time: { beat: [probe * 1000, 0, 1] },
+        lineIndex: 0,
+        eventLayer: 0,
+        include: ["event"],
+        eventTypes: ["moveXEvents"],
+        limit: 8,
+      },
+      stats,
+    );
+    maxBinarySearchSteps = Math.max(maxBinarySearchSteps, stats.binarySearchSteps);
+    maxScannedEntries = Math.max(maxScannedEntries, stats.scannedEntries);
     assert.equal(result.totalHits, 1);
   }
   assert.ok(
-    Math.max(...durations) < 8,
-    `indexed query exceeded frame budget: ${Math.max(...durations)}ms`,
+    maxBinarySearchSteps > 0 && maxBinarySearchSteps <= maxLogSteps,
+    `indexed query exceeded logarithmic search steps: ${maxBinarySearchSteps} > ${maxLogSteps}`,
   );
+  assert.ok(maxScannedEntries <= 2, `indexed query scanned too many entries: ${maxScannedEntries}`);
 });
