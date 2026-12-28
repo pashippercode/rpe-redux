@@ -5,11 +5,13 @@
 import { EventTrack, type TempoSource, type TimedEvent } from "../timing/events.ts";
 import {
   blockAreaBounds,
+  isBlockAreaInverted,
   type BlockArea,
   type BlockAreaBounds,
   type BlockAreaEvent,
   type BlockAreaPoint,
 } from "./blockArea.ts";
+import { resolveReadyFlashSeconds } from "./readyFlash.ts";
 
 /** A 2D affine matrix ordered as `[a, b, c, d, tx, ty]`. */
 type Matrix = [number, number, number, number, number, number];
@@ -136,14 +138,7 @@ export class NoiseAreaRuntime {
           return [];
         }
         // `readyFlash` is a boolean or a lead time in seconds; default to half a second.
-        const ready =
-          typeof i.readyFlash === "boolean"
-            ? i.readyFlash
-              ? 0.5
-              : 0
-            : Number.isFinite(i.readyFlash)
-              ? Math.round(Math.max(0, i.readyFlash as number) * 1000) / 1000
-              : 0.5;
+        const ready = resolveReadyFlashSeconds(i.readyFlash);
         return [{ start, end, ready }];
       })
       .sort((a, b) => a.start - b.start);
@@ -230,7 +225,7 @@ export class NoiseAreaRuntime {
   }
   /** Sample lifetime boundaries, activation and transforms without mutating chart data. */
   sample(seconds: number): NoiseAreaSample {
-    return this.sampleInto(seconds, createNoiseAreaSample(this.area.isInvert === true));
+    return this.sampleInto(seconds, createNoiseAreaSample(isBlockAreaInverted(this.area)));
   }
 
   /** Sample into reusable storage for frame renderers that consume the result immediately. */
@@ -310,7 +305,7 @@ export class NoiseAreaRuntime {
     points.length = this.bounds.corners.length;
     target.state = state;
     target.activation = activation;
-    target.invert = this.area.isInvert === true;
+    target.invert = isBlockAreaInverted(this.area);
     return target;
   }
 }

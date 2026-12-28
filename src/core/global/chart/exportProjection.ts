@@ -24,6 +24,7 @@ import {
 } from "./chart.ts";
 import { CONTROL_TRACKS, type ControlTrackField } from "./chartTracks.ts";
 import { NOTE_ABOVE } from "./noteDirection.ts";
+import { BLOCK_AREA_EVENT_TRACKS, type BlockArea, type BlockAreaEvent } from "./noise/blockArea.ts";
 import { projectNoiseLinesForExport } from "./noise/noiseLine.ts";
 
 /** Range for the 16-digit numeric package ids native RPE uses. */
@@ -302,6 +303,33 @@ function withLayerDefaults(layer: LineEventLayer): {
   return { layer: next, added };
 }
 
+/** Copy a noise area with native event defaults and without editor-only ids or hook tail caches. */
+function stripBlockAreaForExport(area: BlockArea): BlockArea {
+  if (!isRecord(area)) {
+    return area;
+  }
+  const next: BlockArea = { ...area };
+  delete next.id;
+  for (const track of BLOCK_AREA_EVENT_TRACKS) {
+    const events = area[track];
+    if (!Array.isArray(events)) {
+      continue;
+    }
+    next[track] = events.map((event) => {
+      if (!isRecord(event)) {
+        return event;
+      }
+      const normalized = withEventDefaults(event as BlockAreaEvent, track).event;
+      const copied: BlockAreaEvent =
+        normalized === event ? { ...event } : (normalized as BlockAreaEvent);
+      delete copied.id;
+      delete copied[HOOK_TAIL_FIELD];
+      return copied;
+    });
+  }
+  return next;
+}
+
 /**
  * Write the export marker and the native RPE package defaults directly.
  *
@@ -323,6 +351,9 @@ function projectChartForExportCore(chart: Chart, chartName = ""): Chart {
     delete normalized.id;
     return normalized;
   });
+  const blockAreaList = Array.isArray(projected.blockAreaList)
+    ? projected.blockAreaList.map((area) => stripBlockAreaForExport(area))
+    : undefined;
   const meta = { ...projected.META };
   delete meta.ReduxExportDefaults;
   const fileChart: Chart = {
@@ -340,6 +371,7 @@ function projectChartForExportCore(chart: Chart, chartName = ""): Chart {
     },
     judgeLineGroup,
     judgeLineList: lines,
+    ...(blockAreaList !== undefined ? { blockAreaList } : {}),
   };
   return fileChart;
 }

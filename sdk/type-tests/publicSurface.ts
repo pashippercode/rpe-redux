@@ -9,8 +9,14 @@ import type {
   ApiError,
   ApiErrorDetails,
   ApiErrorOptions,
+  BlockArea,
+  BlockAreaEvent,
+  BlockAreaEventTrackName,
+  BlockAreaInterval,
+  BlockAreaPoint,
   ChartObjectId,
   Beat,
+  ChartReadBlockArea,
   ChartReadCollection,
   ChartReadItem,
   ChartReadLineSummary,
@@ -65,6 +71,7 @@ import type {
   ThemeContribution,
   ThemeFonts,
   TransactionConflict,
+  TransactionBlockAreaOperations,
   TransactionDiffSummary,
   TransactionEventMove,
   TransactionNoteMove,
@@ -78,6 +85,14 @@ interface PublishedSurface {
   readonly chartCollection: ChartReadCollection;
   readonly chartItem: ChartReadItem<"notes">;
   readonly timingItem: ChartReadItem<"timing">;
+  readonly blockAreaItem: ChartReadItem<"blockAreas">;
+  readonly chartBlockArea: ChartReadBlockArea;
+  readonly blockArea: BlockArea;
+  readonly blockAreaPoint: BlockAreaPoint;
+  readonly blockAreaInterval: BlockAreaInterval;
+  readonly blockAreaEvent: BlockAreaEvent;
+  readonly blockAreaEventTrackName: BlockAreaEventTrackName;
+  readonly transactionBlockAreas: TransactionBlockAreaOperations;
   readonly selectedNote: SelectedNoteRef;
   readonly revisions: DocumentRevisions;
   readonly eventPayloads: ExtensionEventPayloads;
@@ -176,6 +191,40 @@ const noteMove: TransactionNoteMove = {
   id: "note-id" as ChartObjectId,
   lineId,
   patch: { positionX: 120 },
+};
+const blockAreaPoint: BlockAreaPoint = { x: -100, y: 100 };
+const blockAreaInterval: BlockAreaInterval = {
+  startTime: [0, 0, 1],
+  endTime: [2, 0, 1],
+  readyFlash: 0.5,
+};
+const blockAreaEvent: BlockAreaEvent = {
+  startTime: [0, 0, 1],
+  endTime: [2, 0, 1],
+  start: 1,
+  end: 1.5,
+  easingType: 1,
+};
+const blockAreaTrack: BlockAreaEventTrackName = "scaleXEvents";
+const blockArea: BlockArea = {
+  id: "area-id" as ChartObjectId,
+  Name: "Noise 1",
+  bottomLeft: blockAreaPoint,
+  topRight: { x: 100, y: 100 },
+  appearTime: [0, 0, 1],
+  disappearTime: [1000000, 0, 1],
+  activeIntervals: [blockAreaInterval],
+  isInvert: false,
+  moveXEvents: [],
+  moveYEvents: [],
+  rotateEvents: [],
+  scaleXEvents: [blockAreaEvent],
+  scaleYEvents: [],
+};
+const transactionBlockAreas: TransactionBlockAreaOperations = {
+  insert: [{ area: blockArea }],
+  update: [{ id: "area-id" as ChartObjectId, patch: { isInvert: true } }],
+  delete: ["area-id" as ChartObjectId, 0],
 };
 const eventMove: TransactionEventMove = {
   id: "event-id" as ChartObjectId,
@@ -281,10 +330,16 @@ async function checkCodeCellSurface(): Promise<void> {
   const lines = await cellApi.chart.lines();
   const notes = await cellApi.chart.notes();
   const events = await cellApi.chart.events();
+  const blockAreas = await cellApi.chart.blockAreas();
+  const blockAreaById = await cellApi.chart.blockArea("area-id" as ChartObjectId);
+  const blockAreaRead = await cellApi.chart.read("blockAreas");
   void metadata;
   void lines;
   void notes;
   void events;
+  void blockAreas;
+  void blockAreaById;
+  void blockAreaRead;
   const summaries = await cellApi.chart.read("lines", { projection: "summary" });
   if (summaries.ok) {
     const first: ChartReadLineSummary | undefined = summaries.value[0] as unknown as
@@ -373,10 +428,16 @@ async function readCommonCollections(): Promise<void> {
   const lines = await api.chart.lines();
   const notes = await api.chart.notes();
   const events = await api.chart.events();
+  const blockAreas = await api.chart.blockAreas();
+  const blockAreaById = await api.chart.blockArea("area-id" as ChartObjectId);
+  const blockAreaRead = await api.chart.read("blockAreas");
   void metadata;
   void lines;
   void notes;
   void events;
+  void blockAreas;
+  void blockAreaById;
+  void blockAreaRead;
 }
 
 /** Exact chart arithmetic is published through the asynchronous chart facade. */
@@ -559,3 +620,9 @@ void designPanel;
 void entityDeltaStats;
 void noteMove;
 void eventMove;
+void blockArea;
+void blockAreaPoint;
+void blockAreaInterval;
+void blockAreaEvent;
+void blockAreaTrack;
+void transactionBlockAreas;

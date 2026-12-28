@@ -20,6 +20,7 @@ export type {
   ChartHandle as ChartApi,
   ChartEventReadRef,
   ChartObjectId,
+  ChartReadBlockArea,
   ChartReadCollection,
   ChartReadEvent,
   ChartReadItem,
@@ -36,6 +37,13 @@ export type {
   ChartReadRange,
   ChartResourceReference,
 } from "./chart.ts";
+export type {
+  BlockArea,
+  BlockAreaEvent,
+  BlockAreaEventTrackName,
+  BlockAreaInterval,
+  BlockAreaPoint,
+} from "../global/chart/noise/blockArea.ts";
 export type { BeatsHandle, Beat } from "./beats.ts";
 export type { ChartSchemaDocument, ChartSchemaKind } from "./chartSchema.ts";
 export type { ChartInspection, ChartInspectOptions } from "./chartInspect.ts";

@@ -15,8 +15,9 @@ import {
   type MutableEventLayer,
 } from "../../global/chart/chart.ts";
 import type { ChartObjectId } from "../../global/chart/identity.ts";
+import { BLOCK_AREA_EVENT_TRACKS } from "../../global/chart/noise/blockArea.ts";
 import { readTimelineMarkers } from "../../global/chart/timelineMarkers.ts";
-import { extendBeat } from "../../global/chart/timing/beatBounds.ts";
+import { extendBeat, readBeat } from "../../global/chart/timing/beatBounds.ts";
 import { isRecord } from "../../utils/guards.ts";
 import type {
   TransactionCollectionCounts,
@@ -26,6 +27,33 @@ import type {
 
 /** Maximum number of object-level field changes retained in one diff summary. */
 const MAX_DIFF_CHANGES = 64;
+
+/** Sentinel beat used by open-ended noise block areas (`disappearTime = [1000000, 0, 1]`). */
+const SENTINEL_INFINITE_BEAT = 1_000_000;
+
+/** Extend bounds when a readable beat lies below the open-ended sentinel threshold. */
+function extendFiniteBeat(bounds: { start: number; end: number }, value: unknown): void {
+  const beat = readBeat(value);
+  if (beat === null || beat >= SENTINEL_INFINITE_BEAT) {
+    return;
+  }
+  bounds.start = Math.min(bounds.start, beat);
+  bounds.end = Math.max(bounds.end, beat);
+}
+
+/** Extend bounds from each record's `startTime`/`endTime` inside a block-area list field. */
+function extendBlockAreaSpanList(bounds: { start: number; end: number }, list: unknown): void {
+  if (!Array.isArray(list)) {
+    return;
+  }
+  for (const item of list) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    extendFiniteBeat(bounds, item.startTime);
+    extendFiniteBeat(bounds, item.endTime);
+  }
+}
 
 /** Mutable counts accumulator for one chart collection. */
 interface MutableCounts {
@@ -91,6 +119,15 @@ function changedRecordFields(
 /** Extend a running beat interval from one timed chart record. */
 function extendTimedBeat(bounds: { start: number; end: number }, value: unknown): void {
   if (!isRecord(value)) {
+    return;
+  }
+  if ("appearTime" in value || "disappearTime" in value || "activeIntervals" in value) {
+    extendFiniteBeat(bounds, value.appearTime);
+    extendFiniteBeat(bounds, value.disappearTime);
+    extendBlockAreaSpanList(bounds, value.activeIntervals);
+    for (const track of BLOCK_AREA_EVENT_TRACKS) {
+      extendBlockAreaSpanList(bounds, value[track]);
+    }
     return;
   }
   extendBeat(bounds, value.startTime ?? value.start ?? value.appearTime ?? value.beat);

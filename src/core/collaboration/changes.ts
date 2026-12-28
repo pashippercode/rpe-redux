@@ -644,7 +644,8 @@ export interface ChangeLockKeys {
 
 /**
  * Derive lock scopes from change paths. A line-level change owns `line:<id>`;
- * note/event edits own `obj:<id>` so different objects can proceed in parallel.
+ * note/event edits own `obj:<id>`; block-area edits own `blockArea:<id>` so
+ * independent areas and judge lines can proceed in parallel.
  */
 export function changeLockKeys(changes: readonly ChartChange[]): ChangeLockKeys {
   let chart = false;
@@ -660,7 +661,26 @@ export function changeLockKeys(changes: readonly ChartChange[]): ChangeLockKeys 
       acquire.add("chart");
       continue;
     }
-    if (tokens.length === 0 || tokens[0].kind !== "key" || tokens[0].key !== "judgeLineList") {
+    if (tokens.length === 0 || tokens[0].kind !== "key") {
+      chart = true;
+      acquire.add("chart");
+      continue;
+    }
+    if (tokens[0].key === "blockAreaList") {
+      // Block areas carry no parent-index chain, so id-addressed add/set/remove
+      // edits stay scoped to that area instead of escalating to `chart`.
+      const area = tokens[1];
+      if (area?.kind === "id") {
+        const areaKey = `blockArea:${area.id}`;
+        objects.add(areaKey);
+        acquire.add(areaKey);
+      } else {
+        chart = true;
+        acquire.add("chart");
+      }
+      continue;
+    }
+    if (tokens[0].key !== "judgeLineList") {
       chart = true;
       acquire.add("chart");
       continue;

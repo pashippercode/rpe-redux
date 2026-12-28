@@ -691,7 +691,21 @@ func collabChangeLockKeys(changes []collabChange) collabLockKeys {
 	objects := make([]string, 0)
 	for _, change := range changes {
 		tokens, err := collabParsePath(change.Path)
-		if err != nil || len(tokens) == 0 || tokens[0].kind != collabKey || tokens[0].key != "judgeLineList" {
+		if err != nil || len(tokens) == 0 || tokens[0].kind != collabKey {
+			keys.chart = true
+			continue
+		}
+		if tokens[0].key == "blockAreaList" {
+			// Block areas have no parent-index chain, so id-addressed changes
+			// stay scoped to the single area instead of escalating to chart.
+			if len(tokens) >= 2 && tokens[1].kind == collabID {
+				objects = append(objects, "blockArea:"+tokens[1].id)
+			} else {
+				keys.chart = true
+			}
+			continue
+		}
+		if tokens[0].key != "judgeLineList" {
 			keys.chart = true
 			continue
 		}

@@ -4,6 +4,7 @@ import { apiCallAsync, unavailableResult } from "./support.ts";
 import type { ChartInspection, ChartInspectOptions } from "./chartInspect.ts";
 import type { ApiResult } from "./contract.ts";
 import type {
+  ChartReadBlockArea,
   ChartReadCollection,
   ChartEventReadRef,
   ChartReadEvent,
@@ -110,6 +111,10 @@ export const chart = Object.freeze({
   events(): Promise<ApiResult<readonly ChartEventReadRef[]>> {
     return withChart((api) => api.events());
   },
+  /** Return all detached noise block areas in chart order. */
+  blockAreas(): Promise<ApiResult<readonly ChartReadBlockArea[]>> {
+    return withChart((api) => api.blockAreas());
+  },
   /** Song, image, texture, and attach-ui resource names declared by the chart. */
   resources(): Promise<ApiResult<readonly ChartResourceReference[]>> {
     return withChart((api) => api.resources());
@@ -134,12 +139,17 @@ export const chart = Object.freeze({
   event(id: ChartObjectId): Promise<ApiResult<ChartEventReadRef | null>> {
     return withChart((api) => api.event(id));
   },
+  /** One noise block area by id, or null when the id is unknown. */
+  blockArea(id: ChartObjectId): Promise<ApiResult<ChartReadBlockArea | null>> {
+    return withChart((api) => api.blockArea(id));
+  },
 });
 
 export type ChartHandle = typeof chart;
 
 export type {
   ChartEventReadRef,
+  ChartReadBlockArea,
   ChartReadCollection,
   ChartReadEvent,
   ChartReadFilterOptions,

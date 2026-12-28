@@ -37,13 +37,14 @@ Malformed arguments may be rejected with a structured exception at the call boun
 
 Transaction groups:
 
-| Group      | Shape                                                         |
-| ---------- | ------------------------------------------------------------- |
-| `metadata` | Partial chart metadata.                                       |
-| `timing`   | `{ bpmList }`; replaces the complete tempo map.               |
-| `lines`    | `insert`, `update`, and `delete` by id.                       |
-| `notes`    | `insert`, `update`, and `delete`.                             |
-| `events`   | `insert`, `update`, and `delete`, grouped by track and layer. |
+| Group        | Shape                                                                            |
+| ------------ | -------------------------------------------------------------------------------- |
+| `metadata`   | Partial chart metadata.                                                          |
+| `timing`     | `{ bpmList }`; replaces the complete tempo map.                                  |
+| `lines`      | `insert`, `update`, and `delete` by id.                                          |
+| `notes`      | `insert`, `update`, and `delete`.                                                |
+| `events`     | `insert`, `update`, and `delete`, grouped by track and layer.                    |
+| `blockAreas` | `insert`, `update`, and `delete` on native `chart.blockAreaList` by id or index. |
 
 Deleting a line removes its notes and events, re-parents child lines to the root, and remaps shader line references. At least one line must remain. Deletion runs before `insert` and `update`, so any `lineIndex` in the same request refers to the post-delete order.
 
@@ -65,7 +66,17 @@ The `ChartRead*` types are immutable detached values used for inspection and id-
 
 ## Full collection reads
 
-`chart.read` is the unified collection reader and always returns `ApiResult<readonly ChartReadItem<Collection>[]>`. The stable convenience methods `chart.metadata()`, `chart.lines()`, `chart.notes()`, and `chart.events()` remain available for the common collections. Use `chart.read("lines", { projection: "summary" })` for lightweight line summaries.
+`chart.read` is the unified collection reader and always returns `ApiResult<readonly ChartReadItem<Collection>[]>`. Supported collections are `metadata`, `timing`, `lines`, `notes`, `events`, and `blockAreas`. The stable convenience methods `chart.metadata()`, `chart.lines()`, `chart.notes()`, `chart.events()`, `chart.blockAreas()`, and `chart.blockArea(id)` remain available. Use `chart.read("lines", { projection: "summary" })` for lightweight line summaries.
+
+## Noise block areas
+
+Native noise block areas live in `chart.blockAreaList`. Public types cover `ChartReadBlockArea`, `BlockArea`, `BlockAreaPoint`, `BlockAreaInterval`, `BlockAreaEvent`, `BlockAreaEventTrackName`, and `TransactionBlockAreaOperations`:
+
+- `scaleXEvents` / `scaleYEvents` are multipliers relative to the base box width/height (default `1`), not pixels unless using a `1×1` unit box.
+- Always use `isInvert`; never use `isSubtract`.
+- `activeIntervals[].readyFlash` is a non-negative duration in seconds or a boolean (`0.5s` default when omitted or `true`; `false` disables).
+- `chart.read("blockAreas", options)` beat/seconds windows match overlaps against `appearTime..disappearTime`; the default open-ended sentinel `[1000000, 0, 1]` hits every window.
+- AI writes to legacy `_reduxNoiseLine` fields are hard-rejected; use native `blockAreas` instead.
 
 ## Timing
 

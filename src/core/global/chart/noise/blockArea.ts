@@ -8,7 +8,20 @@
  * square's width and height, so there the tracks act as size X/Y.
  */
 import type { JudgeLineEvent } from "../chart.ts";
+import type { ChartObjectId } from "../identity.ts";
 import type { Beat } from "../timing/beat.ts";
+
+/** Ordered transform event track names carried by a `BlockArea`. */
+export const BLOCK_AREA_EVENT_TRACKS = [
+  "moveXEvents",
+  "moveYEvents",
+  "rotateEvents",
+  "scaleXEvents",
+  "scaleYEvents",
+] as const;
+
+/** Union of the five transform event track names on a `BlockArea`. */
+export type BlockAreaEventTrackName = (typeof BLOCK_AREA_EVENT_TRACKS)[number];
 
 export interface BlockAreaPoint {
   x: number;
@@ -27,9 +40,12 @@ export interface BlockAreaInterval {
   endTime: Beat;
   /** Fade-in lead before `startTime`, in seconds. */
   readyFlash?: number | boolean;
+  [extra: string]: unknown;
 }
 
 export interface BlockArea {
+  /** Editor-only stable object identity, stripped by export projection. */
+  id?: ChartObjectId;
   Name?: string;
   /** Optional theme colour, retained in its original JSON representation. */
   color?: unknown;
@@ -44,6 +60,7 @@ export interface BlockArea {
   rotateEvents: BlockAreaEvent[];
   scaleXEvents: BlockAreaEvent[];
   scaleYEvents: BlockAreaEvent[];
+  [extra: string]: unknown;
 }
 
 /** Axis-aligned bounds and ordered corners of one area. */
@@ -85,4 +102,33 @@ export function blockAreaBounds(area: BlockArea): BlockAreaBounds {
       { x: left, y: top },
     ],
   };
+}
+
+/**
+ * True when an area uses the unit base rectangle (`|dx| <= 1.01 && |dy| <= 1.01`),
+ * where `scaleXEvents`/`scaleYEvents` represent pixel width/height rather than
+ * multiplicative scale factors.
+ */
+export function isUnitSizeNoiseArea(
+  area: Pick<BlockArea, "bottomLeft" | "topRight"> | null | undefined,
+): boolean {
+  const bl = area?.bottomLeft;
+  const tr = area?.topRight;
+  if (!bl || !tr) {
+    return false;
+  }
+  if (![bl.x, bl.y, tr.x, tr.y].every(Number.isFinite)) {
+    return false;
+  }
+  return Math.abs(tr.x - bl.x) <= 1.01 && Math.abs(tr.y - bl.y) <= 1.01;
+}
+
+/**
+ * Read-only inversion check accepting canonical `isInvert` and external legacy
+ * `isSubtract` flags without ever writing `isSubtract` back.
+ */
+export function isBlockAreaInverted(
+  area: (Pick<BlockArea, "isInvert"> & { readonly isSubtract?: unknown }) | null | undefined,
+): boolean {
+  return area?.isInvert === true || area?.isSubtract === true;
 }

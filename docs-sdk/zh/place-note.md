@@ -42,14 +42,17 @@ if (!firstLine) {
 
 常用读取：
 
-| 调用                   | 返回                                     |
-| ---------------------- | ---------------------------------------- |
-| `chart.state()`        | 当前谱面指纹和修订代数。                 |
-| `chart.read("lines")`  | 所有判定线，以及每条线的音符和事件层。   |
-| `chart.read("notes")`  | 所有音符引用，带所属判定线 id 和索引。   |
-| `chart.read("events")` | 所有事件引用，带判定线、轨道、层和索引。 |
-| `chart.note(id)`       | 按 id 读取一个音符引用。                 |
-| `selection.state()`    | 当前选中的音符和事件引用。               |
+| 调用                       | 返回                                                  |
+| -------------------------- | ----------------------------------------------------- |
+| `chart.state()`            | 当前谱面指纹和修订代数。                              |
+| `chart.read("lines")`      | 所有判定线，以及每条线的音符和事件层。                |
+| `chart.read("notes")`      | 所有音符引用，带所属判定线 id 和索引。                |
+| `chart.read("events")`     | 所有事件引用，带判定线、轨道、层和索引。              |
+| `chart.read("blockAreas")` | 所有原生噪域（按 `appearTime..disappearTime` 过滤）。 |
+| `chart.blockAreas()`       | 全部原生噪域的冻结快照。                              |
+| `chart.blockArea(id)`      | 按 id 读取单个原生噪域。                              |
+| `chart.note(id)`           | 按 id 读取一个音符引用。                              |
+| `selection.state()`        | 当前选中的音符和事件引用。                            |
 
 ## 放一个音符
 
@@ -146,6 +149,22 @@ export default {
     }],
     update: [{ id: "<event-id>", patch: { end: 300 } }],
     delete: ["<event-id>"]
+  },
+
+  blockAreas: {
+    insert: [{
+      area: {
+        Name: "Noise 1",
+        bottomLeft: { x: -150, y: -150 },
+        topRight: { x: 150, y: 150 },
+        appearTime: [0, 0, 1],
+        disappearTime: [1000000, 0, 1],
+        activeIntervals: [{ startTime: [0, 0, 1], endTime: [4, 0, 1], readyFlash: 0.5 }],
+        isInvert: false
+      }
+    }],
+    update: [{ id: "<area-id>", patch: { isInvert: true } }],
+    delete: ["<area-id>"]
   }
 }
 ```
@@ -160,6 +179,7 @@ export default {
 | `notes.update` / `notes.delete` | 按 id 修改或删除音符。 |
 | `events.insert` | 在已有判定线上按轨道和层插入事件。 |
 | `events.update` / `events.delete` | 按 id 修改或删除事件。 |
+| `blockAreas.insert` / `update` / `delete` | 操作原生 `chart.blockAreaList`（update/delete 支持 `id` 或 `index`）。 |
 
 需要记住的限制：
 
@@ -167,6 +187,7 @@ export default {
 - `lines` 没有删除操作。
 - 同一次请求里新插入的判定线，用 `lineIndex` 指向时，索引等于旧判定线数量加上插入位置。
 - 事件支持基础轨道（`moveXEvents`、`moveYEvents`、`rotateEvents`、`alphaEvents`、`speedEvents`）和扩展轨道（`scaleXEvents`、`scaleYEvents`、`colorEvents`、`paintEvents`、`textEvents`、`inclineEvents`、`gifEvents`）。
+- 原生噪域 `blockAreas` 中，`scaleXEvents` / `scaleYEvents` 是相对基础盒宽高的倍率（默认 `1`），并非像素（除非 `1×1` 单位盒）；统一用 `isInvert`（禁 `isSubtract`）；`readyFlash` 单位为秒或布尔值（默认 `0.5s`）；`chart.read("blockAreas")` 的时间窗按 `appearTime..disappearTime` 匹配，默认开放哨兵 `[1000000, 0, 1]` 会命中任意窗。AI 写入旧 `_reduxNoiseLine` 会被硬拒绝。
 
 ## 更新选中音符
 

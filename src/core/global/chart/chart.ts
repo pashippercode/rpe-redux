@@ -30,7 +30,7 @@ import { EVENT_TYPES, EVENT_TRACKS } from "./chartVocabulary.ts";
 import { NOTE_ABOVE } from "./noteDirection.ts";
 import { containsCycle } from "./cycles.ts";
 import { assertChartStructure } from "./chartValidation.ts";
-import type { BlockArea } from "./noise/blockArea.ts";
+import { BLOCK_AREA_EVENT_TRACKS, type BlockArea } from "./noise/blockArea.ts";
 import { normalizeLineGroupNames } from "./line/lineGroups.ts";
 import { stringifyJsonPreservingNegativeZero } from "./jsonPreserve.ts";
 
@@ -494,6 +494,20 @@ export function stripLegacyTrajectory(chart: unknown): void {
   if (isRecord(meta) && Array.isArray(meta.effects)) {
     meta.effects.forEach(stripEvent);
   }
+  const blockAreas = chart.blockAreaList;
+  if (Array.isArray(blockAreas)) {
+    for (const area of blockAreas) {
+      if (!isRecord(area)) {
+        continue;
+      }
+      for (const track of BLOCK_AREA_EVENT_TRACKS) {
+        const events = area[track];
+        if (Array.isArray(events)) {
+          events.forEach(stripEvent);
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -670,6 +684,78 @@ function assignChartEffectIds(chart: Chart, assign: ChartIdentityAssigner): void
   }
 }
 
+/** Assign ids to every noise area and its five transform event tracks. */
+function assignBlockAreaIds(chart: Chart, assign: ChartIdentityAssigner): void {
+  const areas = chart.blockAreaList;
+  if (!Array.isArray(areas)) {
+    return;
+  }
+  for (const area of areas) {
+    if (!isRecord(area)) {
+      continue;
+    }
+    assign(area);
+    normalizedObjects.add(area);
+    for (const track of BLOCK_AREA_EVENT_TRACKS) {
+      const events = area[track];
+      if (!Array.isArray(events)) {
+        continue;
+      }
+      for (const event of events) {
+        if (isRecord(event)) {
+          assign(event);
+          normalizedObjects.add(event);
+        }
+      }
+      normalizedCollections.add(events);
+    }
+  }
+  normalizedCollections.add(areas);
+}
+
+/** Assign noise-area and transform-event ids in slices, yielding between slices. */
+async function assignBlockAreaIdsAsync(
+  chart: Chart,
+  assign: ChartIdentityAssigner,
+  yieldIfNeeded: () => Promise<void>,
+): Promise<void> {
+  const areas = chart.blockAreaList;
+  if (!Array.isArray(areas)) {
+    return;
+  }
+  let assigned = 0;
+  for (const area of areas) {
+    if (!isRecord(area)) {
+      continue;
+    }
+    assign(area);
+    normalizedObjects.add(area);
+    assigned += 1;
+    if (assigned % 256 === 0) {
+      await yieldIfNeeded();
+    }
+    for (const track of BLOCK_AREA_EVENT_TRACKS) {
+      const events = area[track];
+      if (!Array.isArray(events)) {
+        continue;
+      }
+      for (const event of events) {
+        if (!isRecord(event)) {
+          continue;
+        }
+        assign(event);
+        normalizedObjects.add(event);
+        assigned += 1;
+        if (assigned % 256 === 0) {
+          await yieldIfNeeded();
+        }
+      }
+      normalizedCollections.add(events);
+    }
+  }
+  normalizedCollections.add(areas);
+}
+
 /**
  * Normalize one note/event collection against the previous line revision.
  *
@@ -811,6 +897,127 @@ function normalizeLineIncremental(
 }
 
 /**
+ * Normalize a replaced `blockAreaList` against the previous revision.
+ *
+ * Untouched areas stay skipped by identity. Any area id that duplicates another
+ * entry in the list or cannot be attributed to the previous revision returns
+ * false so the caller runs the whole-chart repair pass, preventing copied areas
+ * from colliding with existing areas or judge lines.
+ */
+function normalizeBlockAreaListIncremental(
+  areas: readonly BlockArea[] | undefined,
+  previousAreas: readonly BlockArea[] | undefined,
+  factory: ReturnType<typeof createChartIdentityFactory>,
+): boolean {
+  if (!areas) {
+    return true;
+  }
+  if (!Array.isArray(areas)) {
+    return false;
+  }
+  if (normalizedCollections.has(areas)) {
+    return true;
+  }
+  const previousList = Array.isArray(previousAreas) ? previousAreas : [];
+  let previousById: Map<string, BlockArea> | null = null;
+  const seenAreaIds = new Set<string>();
+  const ensurePreviousById = (): Map<string, BlockArea> => {
+    if (!previousById) {
+      previousById = new Map<string, BlockArea>();
+      for (const candidate of previousList) {
+        if (
+          candidate !== null &&
+          typeof candidate === "object" &&
+          !Array.isArray(candidate) &&
+          isChartObjectId(candidate.id) &&
+          !previousById.has(candidate.id)
+        ) {
+          previousById.set(candidate.id, candidate);
+        }
+      }
+    }
+    return previousById;
+  };
+  for (const [index, area] of areas.entries()) {
+    if (!isRecord(area)) {
+      return false;
+    }
+    const atSameSlot = previousList[index];
+    if (area === atSameSlot && normalizedObjects.has(area)) {
+      if (!isChartObjectId(area.id) || seenAreaIds.has(area.id)) {
+        return false;
+      }
+      seenAreaIds.add(area.id);
+      continue;
+    }
+    let previousArea: BlockArea | undefined;
+    if (
+      atSameSlot !== null &&
+      typeof atSameSlot === "object" &&
+      !Array.isArray(atSameSlot) &&
+      isChartObjectId(area.id) &&
+      atSameSlot.id === area.id
+    ) {
+      if (atSameSlot !== area && areas.includes(atSameSlot)) {
+        return false;
+      }
+      previousArea = atSameSlot;
+    } else if (isChartObjectId(area.id)) {
+      previousArea = ensurePreviousById().get(area.id);
+      if (!previousArea || (previousArea !== area && areas.includes(previousArea))) {
+        return false;
+      }
+    }
+    if (isChartObjectId(area.id)) {
+      if (seenAreaIds.has(area.id)) {
+        return false;
+      }
+      seenAreaIds.add(area.id);
+    } else {
+      const generated = factory.next();
+      area.id = generated;
+      seenAreaIds.add(generated);
+    }
+    let used: Set<string> | null = null;
+    const usedIds = (): Set<string> => {
+      if (!used) {
+        used = new Set<string>();
+        if (isChartObjectId(area.id)) {
+          used.add(area.id);
+        }
+      }
+      return used;
+    };
+    for (const track of BLOCK_AREA_EVENT_TRACKS) {
+      const events = area[track];
+      const previousEvents = previousArea?.[track];
+      if (events === previousEvents) {
+        if (Array.isArray(events) && !normalizedCollections.has(events)) {
+          return false;
+        }
+        continue;
+      }
+      if (events !== undefined && !Array.isArray(events)) {
+        return false;
+      }
+      if (
+        Array.isArray(events) &&
+        !normalizedCollections.has(events) &&
+        events.some((event) => !isRecord(event))
+      ) {
+        return false;
+      }
+      if (!normalizeCollectionIncremental(events, previousEvents, usedIds(), factory)) {
+        return false;
+      }
+    }
+    normalizedObjects.add(area);
+  }
+  normalizedCollections.add(areas);
+  return true;
+}
+
+/**
  * Normalize a chart derived from `previous` by touching only changed lines.
  *
  * A copy-on-write copy keeps every untouched line object identical to the
@@ -832,6 +1039,16 @@ function normalizeChartObjectIdsIncremental(
     chart.effects !== previous.effects ||
     chart.shaderEvents !== previous.shaderEvents ||
     chart.META.effects !== previous.META.effects
+  ) {
+    return false;
+  }
+  if (chart.blockAreaList === previous.blockAreaList) {
+    if (chart.blockAreaList != null && !normalizedCollections.has(chart.blockAreaList)) {
+      return false;
+    }
+  } else if (
+    (previous.blockAreaList != null && !normalizedCollections.has(previous.blockAreaList)) ||
+    !normalizeBlockAreaListIncremental(chart.blockAreaList, previous.blockAreaList, factory)
   ) {
     return false;
   }
@@ -904,6 +1121,7 @@ export function normalizeChartObjectIds(
     assignLineEventIds(line, assign);
   }
   assignChartEffectIds(chart, assign);
+  assignBlockAreaIds(chart, assign);
   normalizedObjects.add(chart);
   normalizedCharts.add(chart);
   return chart;
@@ -932,6 +1150,7 @@ export async function normalizeChartObjectIdsAsync(chart: Chart): Promise<Chart>
     await yieldIfNeeded();
   }
   assignChartEffectIds(chart, assign);
+  await assignBlockAreaIdsAsync(chart, assign, yieldIfNeeded);
   normalizedObjects.add(chart);
   normalizedCharts.add(chart);
   return chart;

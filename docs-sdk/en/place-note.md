@@ -42,14 +42,17 @@ if (!firstLine) {
 
 Useful reads:
 
-| Call                   | Returns                                                 |
-| ---------------------- | ------------------------------------------------------- |
-| `chart.state()`        | Current chart fingerprint and generation.               |
-| `chart.read("lines")`  | Every judge line, with notes and event layers.          |
-| `chart.read("notes")`  | Every note ref with its owning line id and index.       |
+| Call | Returns |
+| --- | --- |
+| `chart.state()` | Current chart fingerprint and generation. |
+| `chart.read("lines")` | Every judge line, with notes and event layers. |
+| `chart.read("notes")` | Every note ref with its owning line id and index. |
 | `chart.read("events")` | Every event ref with its line, track, layer, and index. |
-| `chart.note(id)`       | One note ref by id.                                     |
-| `selection.state()`    | Selected note and event refs.                           |
+| `chart.read("blockAreas")` | Every native noise block area (filtered on `appearTime..disappearTime`). |
+| `chart.blockAreas()` | Detached snapshot of all native noise block areas. |
+| `chart.blockArea(id)` | One native noise block area by id. |
+| `chart.note(id)` | One note ref by id. |
+| `selection.state()` | Selected note and event refs. |
 
 ## Add a note
 
@@ -146,6 +149,22 @@ export default {
     }],
     update: [{ id: "<event-id>", patch: { end: 300 } }],
     delete: ["<event-id>"]
+  },
+
+  blockAreas: {
+    insert: [{
+      area: {
+        Name: "Noise 1",
+        bottomLeft: { x: -150, y: -150 },
+        topRight: { x: 150, y: 150 },
+        appearTime: [0, 0, 1],
+        disappearTime: [1000000, 0, 1],
+        activeIntervals: [{ startTime: [0, 0, 1], endTime: [4, 0, 1], readyFlash: 0.5 }],
+        isInvert: false
+      }
+    }],
+    update: [{ id: "<area-id>", patch: { isInvert: true } }],
+    delete: ["<area-id>"]
   }
 }
 ```
@@ -160,6 +179,7 @@ export default {
 | `notes.update` / `notes.delete` | Update or delete notes by id. |
 | `events.insert` | Insert events on an existing line by track and layer. |
 | `events.update` / `events.delete` | Update or delete events by id. |
+| `blockAreas.insert` / `update` / `delete` | Mutate native `chart.blockAreaList` entries (update/delete accept `id` or `index`). |
 
 Limits that matter:
 
@@ -167,6 +187,7 @@ Limits that matter:
 - `lines` has no delete operation.
 - A new line inserted in the same request is addressed by `lineIndex` equal to the old line count plus its insert position.
 - Events support the base tracks (`moveXEvents`, `moveYEvents`, `rotateEvents`, `alphaEvents`, `speedEvents`) and the extended tracks (`scaleXEvents`, `scaleYEvents`, `colorEvents`, `paintEvents`, `textEvents`, `inclineEvents`, `gifEvents`).
+- For native `blockAreas`, `scaleXEvents` / `scaleYEvents` are multipliers relative to the base box width/height (default `1`), not pixels unless using a `1×1` unit box; always use `isInvert` (never `isSubtract`); `readyFlash` is seconds or boolean (default `0.5s`); `chart.read("blockAreas")` windows overlap `appearTime..disappearTime`, so the default open-ended sentinel `[1000000, 0, 1]` hits every window. AI writes to legacy `_reduxNoiseLine` are hard-rejected.
 
 ## Update selected notes
 

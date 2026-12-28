@@ -182,6 +182,135 @@ const NOTE_MOVE_SCHEMA = Object.freeze({
   },
 });
 
+const BLOCK_AREA_POINT_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  required: ["x", "y"],
+  properties: {
+    x: { type: "number" },
+    y: { type: "number" },
+  },
+  description: "2D coordinate point in RPE pixels.",
+});
+
+const BLOCK_AREA_INTERVAL_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: true,
+  required: ["startTime", "endTime"],
+  properties: {
+    startTime: { $ref: "#/$defs/Beat" },
+    endTime: { $ref: "#/$defs/Beat" },
+    readyFlash: {
+      oneOf: [{ type: "number", minimum: 0 }, { type: "boolean" }],
+      description:
+        "Lead-in flash before startTime in seconds, or a boolean (default 0.5s when omitted or true; false disables).",
+    },
+  },
+  description: "One activation window during which a noise block area is active.",
+});
+
+const BLOCK_AREA_EVENT_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: true,
+  required: ["startTime", "endTime", "start", "end"],
+  properties: {
+    id: { type: "string", description: "Optional; the editor assigns an id when omitted." },
+    startTime: { $ref: "#/$defs/Beat" },
+    endTime: { $ref: "#/$defs/Beat" },
+    start: {
+      type: "number",
+      description:
+        "Numeric track value at startTime. On scaleXEvents/scaleYEvents this is a multiplier relative to the base box width/height (default 1), not pixels unless the box is a 1x1 unit square.",
+    },
+    end: {
+      type: "number",
+      description:
+        "Numeric track value at endTime. On scaleXEvents/scaleYEvents this is a multiplier relative to the base box width/height (default 1), not pixels unless the box is a 1x1 unit square.",
+    },
+    easingType: {
+      type: "integer",
+      enum: EASING_TYPE_ENUM,
+      description: EASING_TYPE_DESCRIPTION,
+    },
+    easingLeft: { type: "number" },
+    easingRight: { type: "number" },
+    bezier: { oneOf: [{ type: "number" }, { type: "boolean" }] },
+    bezierPoints: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4 },
+    anchor: { $ref: "#/$defs/BlockAreaPoint" },
+    transformStart: { type: "number" },
+    transformEnd: { type: "number" },
+    transformStep: { type: "boolean" },
+  },
+  description: "One numeric transform event on a noise block area.",
+});
+
+const BLOCK_AREA_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: true,
+  required: ["bottomLeft", "topRight", "appearTime", "disappearTime"],
+  properties: {
+    id: { type: "string", description: "Optional; the editor assigns an id when omitted." },
+    Name: { type: "string" },
+    color: {
+      description:
+        "Optional #RRGGBB hex string, RGB numeric array (0..1 or 0..255), { r, g, b } object, or null.",
+      oneOf: [
+        { type: "string", pattern: "^#[0-9a-fA-F]{6}$" },
+        { type: "array", items: { type: "number" }, minItems: 3 },
+        {
+          type: "object",
+          required: ["r", "g", "b"],
+          additionalProperties: true,
+          properties: {
+            r: { type: "number" },
+            g: { type: "number" },
+            b: { type: "number" },
+          },
+        },
+        { type: "null" },
+      ],
+    },
+    bottomLeft: { $ref: "#/$defs/BlockAreaPoint" },
+    topRight: { $ref: "#/$defs/BlockAreaPoint" },
+    appearTime: { $ref: "#/$defs/Beat" },
+    disappearTime: {
+      $ref: "#/$defs/Beat",
+      description:
+        'Disappear beat. The default open-ended sentinel [1000000, 0, 1] matches any beat window on chart.read("blockAreas").',
+    },
+    activeIntervals: { type: "array", items: { $ref: "#/$defs/BlockAreaInterval" } },
+    isInvert: {
+      type: "boolean",
+      description: "Invert the noise mask inside this area. Use isInvert, never isSubtract.",
+    },
+    moveXEvents: { type: "array", items: { $ref: "#/$defs/BlockAreaEvent" } },
+    moveYEvents: { type: "array", items: { $ref: "#/$defs/BlockAreaEvent" } },
+    rotateEvents: { type: "array", items: { $ref: "#/$defs/BlockAreaEvent" } },
+    scaleXEvents: {
+      type: "array",
+      items: { $ref: "#/$defs/BlockAreaEvent" },
+      description:
+        "Horizontal scale multiplier relative to the base box width (default 1), not pixels unless the box is a 1x1 unit square.",
+    },
+    scaleYEvents: {
+      type: "array",
+      items: { $ref: "#/$defs/BlockAreaEvent" },
+      description:
+        "Vertical scale multiplier relative to the base box height (default 1), not pixels unless the box is a 1x1 unit square.",
+    },
+  },
+  description:
+    "Native noise block area stored in chart.blockAreaList. Always use isInvert (never isSubtract).",
+});
+
+const BLOCK_AREA_PATCH_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: true,
+  properties: BLOCK_AREA_SCHEMA.properties,
+  description:
+    "Partial noise block area fields to update; id stays immutable and unknown fields are kept. Use isInvert (never isSubtract).",
+});
+
 const CHART_SCHEMA = Object.freeze({
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "https://rpe-redux.local/schema/chart@1",
@@ -196,10 +325,19 @@ const CHART_SCHEMA = Object.freeze({
     judgeLineGroup: { type: "array", items: { type: "string" } },
     multiLineString: { type: "string" },
     judgeLineList: { type: "array", items: { $ref: "#/$defs/JudgeLine" } },
-    blockAreaList: { type: "array", items: { type: "object", additionalProperties: true } },
+    blockAreaList: {
+      type: "array",
+      items: { $ref: "#/$defs/BlockArea" },
+      description:
+        "Native noise block areas; prefer these over legacy _reduxNoiseLine judge lines.",
+    },
   },
   $defs: {
     Beat: BEAT_SCHEMA,
+    BlockAreaPoint: BLOCK_AREA_POINT_SCHEMA,
+    BlockAreaInterval: BLOCK_AREA_INTERVAL_SCHEMA,
+    BlockAreaEvent: BLOCK_AREA_EVENT_SCHEMA,
+    BlockArea: BLOCK_AREA_SCHEMA,
     ChartMeta: {
       type: "object",
       additionalProperties: true,
@@ -348,6 +486,11 @@ const TRANSACTION_SCHEMA = Object.freeze({
   additionalProperties: true,
   $defs: {
     Beat: BEAT_SCHEMA,
+    BlockAreaPoint: BLOCK_AREA_POINT_SCHEMA,
+    BlockAreaInterval: BLOCK_AREA_INTERVAL_SCHEMA,
+    BlockAreaEvent: BLOCK_AREA_EVENT_SCHEMA,
+    BlockArea: BLOCK_AREA_SCHEMA,
+    BlockAreaPatch: BLOCK_AREA_PATCH_SCHEMA,
     EventValue: EVENT_VALUE_SCHEMA,
     EventInsert: EVENT_INSERT_SCHEMA,
     NoteInsert: NOTE_INSERT_SCHEMA,
@@ -434,7 +577,39 @@ const TRANSACTION_SCHEMA = Object.freeze({
     blockAreas: {
       type: "object",
       additionalProperties: true,
-      description: "Noise block area insert/update/delete.",
+      description:
+        'Native noise block area insert/update/delete on chart.blockAreaList. scaleXEvents/scaleYEvents are multipliers relative to the base box width/height (default 1), not pixels unless using a 1x1 unit box. Always use isInvert (never isSubtract). readyFlash is in seconds or boolean (default 0.5s). chart.read("blockAreas") beat windows match appearTime..disappearTime, so the default open sentinel [1000000,0,1] hits every window.',
+      properties: {
+        insert: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["area"],
+            properties: {
+              area: { $ref: "#/$defs/BlockArea" },
+            },
+          },
+        },
+        update: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["patch"],
+            anyOf: [{ required: ["id"] }, { required: ["index"] }],
+            properties: {
+              id: { type: "string" },
+              index: { type: "integer", minimum: 0 },
+              patch: { $ref: "#/$defs/BlockAreaPatch" },
+            },
+          },
+        },
+        delete: {
+          type: "array",
+          items: { oneOf: [{ type: "string" }, { type: "integer", minimum: 0 }] },
+        },
+      },
     },
     markers: {
       type: "object",
@@ -471,6 +646,7 @@ export function chartSchema(kind: ChartSchemaKind = "chart"): ChartSchemaDocumen
         "Beat/seconds windows on chart reads use overlap tests: every note or event whose span intersects the closed window is returned, even when it extends outside the requested bounds.",
         "Each base layer samples alphaEvents independently in 0–255 units; a missing track contributes 0, a track holds its final end value, and RPE extends the first event before its start. The line's alpha is the sum across all base layers clamped to 0–255; alphaControl multiplies note opacity by floor distance and never controls line visibility.",
         "On one line, layer, and event track, intervals must not overlap; adjacent endpoints are valid and zero-length events never overlap. Different layers are independent and additive where sampled; each speed layer contributes an integrated floor distance.",
+        'Native noise block areas live in blockAreaList: scaleXEvents/scaleYEvents are multipliers relative to the base box width/height (default 1), not pixels unless the box is a 1x1 unit square; always use isInvert (never isSubtract); readyFlash is in seconds or boolean (default 0.5s when omitted or true; false disables); chart.read("blockAreas") time windows overlap appearTime..disappearTime, so the default open-ended sentinel [1000000,0,1] matches any window.',
         `easingType is an authored RPE preset: ${EASING_TYPE_DESCRIPTION}`,
       ]),
     });
@@ -527,6 +703,7 @@ export function chartSchema(kind: ChartSchemaKind = "chart"): ChartSchemaDocumen
         "On one line, layer, and event track, intervals must not overlap; adjacent endpoints are valid and zero-length events never overlap. Different layers are independent and additive where sampled. Each base layer samples alphaEvents independently in 0–255 units; a missing track contributes 0, a track holds its final end value, and RPE extends the first event before its start. The rendered line alpha is the sum across base layers clamped to 0–255, while alphaControl only multiplies note opacity by floor distance.",
         `easingType is an authored RPE preset: ${EASING_TYPE_DESCRIPTION} start and end hold the track values; for a decelerating "out" settle choose an Out preset such as 4 (Quad Out), 8 (Cubic Out), 16 (Expo Out), or 24 (Elastic Out). Inspect nearby events with redux_read view="page" and reuse their field layout before inventing complex values.`,
         "Use expectedGeneration when the caller has already read a specific revision; stale fingerprints are rejected with conflict. expectedGeneration (inside request) and expectedChartFingerprint (tool argument) are independent guards: when both are supplied, both must match.",
+        'For blockAreas, prefer native blockAreaList over legacy _reduxNoiseLine judge lines (AI writes to _reduxNoiseLine are rejected). scaleXEvents/scaleYEvents are multipliers relative to the base box width/height (default 1), not pixels unless the box is a 1x1 unit square; always use isInvert (never isSubtract); readyFlash is in seconds or boolean (default 0.5s); chart.read("blockAreas") time windows overlap appearTime..disappearTime, so the default open-ended sentinel [1000000,0,1] matches any window.',
       ]),
     });
   }

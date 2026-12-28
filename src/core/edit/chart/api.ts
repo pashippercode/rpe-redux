@@ -16,6 +16,7 @@ import {
   type JudgeLineNote,
 } from "../../global/chart/chart.ts";
 import type { ChartObjectId } from "../../global/chart/identity.ts";
+import type { BlockArea } from "../../global/chart/noise/blockArea.ts";
 import { beatValue } from "../../global/chart/timing/beat.ts";
 import { TempoMap } from "../../global/chart/timing/tempo.ts";
 import { createLateBound } from "../../utils/lateBound.ts";
@@ -69,8 +70,10 @@ export interface ChartReadLineGroup {
 }
 export type ChartReadNote = ReadonlyChart<JudgeLineNote>;
 export type ChartReadEvent = ReadonlyChart<JudgeLineEvent>;
+export type ChartReadBlockArea = ReadonlyChart<BlockArea>;
 
-export type ChartReadCollection = "metadata" | "timing" | "lines" | "notes" | "events";
+export type ChartReadCollection =
+  "metadata" | "timing" | "lines" | "notes" | "events" | "blockAreas";
 
 export type ChartReadItem<Collection extends ChartReadCollection> = Collection extends "metadata"
   ? ChartReadMeta
@@ -80,7 +83,9 @@ export type ChartReadItem<Collection extends ChartReadCollection> = Collection e
       ? ChartReadLine
       : Collection extends "notes"
         ? ChartNoteReadRef
-        : ChartEventReadRef;
+        : Collection extends "blockAreas"
+          ? ChartReadBlockArea
+          : ChartEventReadRef;
 
 export interface ChartReadState {
   readonly chartFingerprint: string | null;
@@ -212,6 +217,8 @@ export interface ChartApi {
   note(id: ChartObjectId): Promise<ChartNoteReadRef | null>;
   events(): Promise<readonly ChartEventReadRef[]>;
   event(id: ChartObjectId): Promise<ChartEventReadRef | null>;
+  blockAreas(): Promise<readonly ChartReadBlockArea[]>;
+  blockArea(id: ChartObjectId): Promise<ChartReadBlockArea | null>;
   inspect(options?: ChartInspectOptions): Promise<ChartInspection | null>;
 }
 
@@ -244,6 +251,7 @@ const detachedMetaSnapshots = new WeakMap<object, ChartReadMeta>();
 const detachedTimingSnapshots = new WeakMap<object, ChartReadTiming>();
 const detachedNoteSnapshots = new WeakMap<object, ChartReadNote>();
 const detachedEventSnapshots = new WeakMap<object, ChartReadEvent>();
+const detachedBlockAreaSnapshots = new WeakMap<object, ChartReadBlockArea>();
 
 /** Clone and freeze one chart value while reusing the current source identity. */
 function detachedValue<T extends object, R>(value: T, cache: WeakMap<object, R>): R {
@@ -279,6 +287,11 @@ function detachedNote(note: JudgeLineNote): ChartReadNote {
 /** Return one detached event without copying its owning line. */
 function detachedEvent(event: JudgeLineEvent): ChartReadEvent {
   return detachedValue(event, detachedEventSnapshots);
+}
+
+/** Return one detached noise block area without copying unrelated chart content. */
+function detachedBlockArea(area: BlockArea): ChartReadBlockArea {
+  return detachedValue(area, detachedBlockAreaSnapshots);
 }
 
 /** Returns a frozen, detached copy of the chart for read-only consumers. */
@@ -491,6 +504,15 @@ function readPageFromSource(
     const page = lines.slice(offset, offset + size).map(detachedLine);
     return Object.freeze(page);
   }
+  if (collection === "blockAreas") {
+    const areas = filter
+      ? (source.blockAreaList ?? []).filter((area) =>
+          matchesBeatWindow(area.appearTime, area.disappearTime, filter),
+        )
+      : (source.blockAreaList ?? []);
+    const page = areas.slice(offset, offset + size).map(detachedBlockArea);
+    return Object.freeze(page);
+  }
 
   // A filtered page is ordered by authored beat, not by note/event storage
   // order. Materialize only the matching refs so sort order stays stable
@@ -584,6 +606,13 @@ function collectionTotal(
           matchesLineFilter(line, lineIndex, filter),
         ).length
       : (source.judgeLineList?.length ?? 0);
+  }
+  if (collection === "blockAreas") {
+    return filter
+      ? (source.blockAreaList ?? []).filter((area) =>
+          matchesBeatWindow(area.appearTime, area.disappearTime, filter),
+        ).length
+      : (source.blockAreaList?.length ?? 0);
   }
   if (filter) {
     return countSourceItems(source, collection, filter);
@@ -738,7 +767,9 @@ export function createChartApi(host: ChartApiHost): ChartApi {
     }
 
     const analysis =
-      captureResult.source && captureResult.revision.chartFingerprint ? host.analysis?.() : null;
+      collection !== "blockAreas" && captureResult.source && captureResult.revision.chartFingerprint
+        ? host.analysis?.()
+        : null;
     if (analysis) {
       let page: Awaited<ReturnType<typeof analysis.readPage>>;
       try {
@@ -932,6 +963,13 @@ export function createChartApi(host: ChartApiHost): ChartApi {
         return true;
       });
       return result;
+    },
+    async blockAreas(): Promise<readonly ChartReadBlockArea[]> {
+      return Object.freeze((capture().source?.blockAreaList ?? []).map(detachedBlockArea));
+    },
+    async blockArea(id: ChartObjectId): Promise<ChartReadBlockArea | null> {
+      const area = capture().source?.blockAreaList?.find((candidate) => candidate.id === id);
+      return area ? detachedBlockArea(area) : null;
     },
     async inspect(options: ChartInspectOptions = {}): Promise<ChartInspection | null> {
       const captured = capture();

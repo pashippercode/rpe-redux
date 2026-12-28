@@ -55,6 +55,21 @@ export function findCollaborationLockConflicts(
       touchesChart = true;
       continue;
     }
+    if (tokens[0]?.kind === "key" && tokens[0].key === "blockAreaList") {
+      const areaToken = tokens[1];
+      if (areaToken?.kind === "id") {
+        touchedObjects.add(`blockArea:${areaToken.id}`);
+        for (let index = 2; index < tokens.length; index += 1) {
+          const token = tokens[index];
+          if (token.kind === "id") {
+            touchedObjects.add(`obj:${token.id}`);
+          }
+        }
+      } else {
+        touchesChart = true;
+      }
+      continue;
+    }
     if (tokens[0]?.kind !== "key" || tokens[0].key !== "judgeLineList") {
       touchesChart = true;
       continue;
@@ -84,11 +99,12 @@ export function findCollaborationLockConflicts(
       touchedLines.add(id);
       continue;
     }
-    if (id.startsWith("obj:")) {
+    if (id.startsWith("obj:") || id.startsWith("blockArea:")) {
       touchedObjects.add(id);
       continue;
     }
     touchedObjects.add(`obj:${id}`);
+    touchedObjects.add(`blockArea:${id}`);
     touchedLines.add(`line:${id}`);
   }
 
@@ -105,7 +121,11 @@ export function findCollaborationLockConflicts(
       }
       continue;
     }
-    if (touchedObjects.has(lock.id) || touchedObjects.has(`obj:${lock.id}`)) {
+    if (
+      touchedObjects.has(lock.id) ||
+      touchedObjects.has(`obj:${lock.id}`) ||
+      touchedObjects.has(`blockArea:${lock.id}`)
+    ) {
       conflicts.push({ id: lock.id, ownerId: lock.ownerId, scope: lock.scope });
     }
   }

@@ -14,6 +14,7 @@ import { sampleCurveTrajectory } from "./trajectory/curveTrajectory.ts";
 import { trajectorySplitSettings } from "./trajectory/trajectorySimplify.ts";
 import { EVENT_TRACKS, isNoteType } from "./chartVocabulary.ts";
 import { CONTROL_TRACKS } from "./chartTracks.ts";
+import { BLOCK_AREA_EVENT_TRACKS, type BlockArea } from "./noise/blockArea.ts";
 import type { Chart, JudgeLine, JudgeLineEvent, JudgeLineNote, LineEventValue } from "./chart.ts";
 
 /**
@@ -478,10 +479,126 @@ export function assertJudgeLineStructure(line: JudgeLine, lineIndex: number): vo
   }
 }
 
+/** Validate one 2D point object (`{ x, y }`) carried by a block area or its event anchor. */
+function assertBlockAreaPoint(point: unknown, path: string): void {
+  const candidate =
+    point && typeof point === "object" && !Array.isArray(point)
+      ? (point as { x?: unknown; y?: unknown })
+      : null;
+  if (!candidate || typeof candidate.x !== "number" || !Number.isFinite(candidate.x)) {
+    throw new Error(t("model.validation.mustBeFiniteNumber", { target: `${path}.x` }));
+  }
+  if (typeof candidate.y !== "number" || !Number.isFinite(candidate.y)) {
+    throw new Error(t("model.validation.mustBeFiniteNumber", { target: `${path}.y` }));
+  }
+}
+
+/**
+ * Validate a chart's `blockAreaList` with the same permissive load-time policy
+ * as judge lines.
+ *
+ * Missing or null lists and tracks are allowed, and unknown fields, repeated
+ * intervals, and negative beats are preserved here. Structural checks enforce
+ * array shapes, finite corner/anchor coordinates, beat tuples, non-negative
+ * finite numeric `readyFlash` (or booleans), and finite transform offsets on
+ * the five block-area event tracks.
+ */
+export function assertBlockAreaListStructure(
+  areas: readonly BlockArea[] | null | undefined,
+  path = "blockAreaList",
+): void {
+  if (areas == null) {
+    return;
+  }
+  if (!Array.isArray(areas)) {
+    throw new Error(t("model.validation.mustBeArray", { target: path }));
+  }
+  for (let index = 0; index < areas.length; index++) {
+    const area = areas[index];
+    const areaPath = `${path}[${index}]`;
+    if (!area || typeof area !== "object" || Array.isArray(area)) {
+      throw new Error(
+        t("model.validation.mustBeFiniteNumber", { target: `${areaPath}.bottomLeft.x` }),
+      );
+    }
+    assertBlockAreaPoint(area.bottomLeft, `${areaPath}.bottomLeft`);
+    assertBlockAreaPoint(area.topRight, `${areaPath}.topRight`);
+    if (!isBeat(area.appearTime)) {
+      throw new Error(t("model.beat.invalidTuple", { path: `${areaPath}.appearTime` }));
+    }
+    if (!isBeat(area.disappearTime)) {
+      throw new Error(t("model.beat.invalidTuple", { path: `${areaPath}.disappearTime` }));
+    }
+    if (area.activeIntervals != null) {
+      const intervalsPath = `${areaPath}.activeIntervals`;
+      if (!Array.isArray(area.activeIntervals)) {
+        throw new Error(t("model.validation.mustBeArray", { target: intervalsPath }));
+      }
+      for (let intervalIndex = 0; intervalIndex < area.activeIntervals.length; intervalIndex++) {
+        const interval = area.activeIntervals[intervalIndex];
+        const intervalPath = `${intervalsPath}[${intervalIndex}]`;
+        const record =
+          interval && typeof interval === "object" && !Array.isArray(interval)
+            ? (interval as { startTime?: unknown; endTime?: unknown; readyFlash?: unknown })
+            : null;
+        if (!isBeat(record?.startTime)) {
+          throw new Error(t("model.beat.invalidTuple", { path: `${intervalPath}.startTime` }));
+        }
+        if (!isBeat(record?.endTime)) {
+          throw new Error(t("model.beat.invalidTuple", { path: `${intervalPath}.endTime` }));
+        }
+        if (
+          record?.readyFlash !== undefined &&
+          typeof record.readyFlash !== "boolean" &&
+          (typeof record.readyFlash !== "number" ||
+            !Number.isFinite(record.readyFlash) ||
+            record.readyFlash < 0)
+        ) {
+          throw new Error(
+            t("model.validation.mustBeFiniteNumber", { target: `${intervalPath}.readyFlash` }),
+          );
+        }
+      }
+    }
+    for (const track of BLOCK_AREA_EVENT_TRACKS) {
+      const events = area[track];
+      const trackPath = `${areaPath}.${track}`;
+      assertEventTrackStructure(events, track, trackPath);
+      if (!Array.isArray(events)) {
+        continue;
+      }
+      for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
+        const event = events[eventIndex];
+        const eventPath = `${trackPath}[${eventIndex}]`;
+        if (event.anchor !== undefined) {
+          assertBlockAreaPoint(event.anchor, `${eventPath}.anchor`);
+        }
+        if (
+          event.transformStart !== undefined &&
+          (typeof event.transformStart !== "number" || !Number.isFinite(event.transformStart))
+        ) {
+          throw new Error(
+            t("model.validation.mustBeFiniteNumber", { target: `${eventPath}.transformStart` }),
+          );
+        }
+        if (
+          event.transformEnd !== undefined &&
+          (typeof event.transformEnd !== "number" || !Number.isFinite(event.transformEnd))
+        ) {
+          throw new Error(
+            t("model.validation.mustBeFiniteNumber", { target: `${eventPath}.transformEnd` }),
+          );
+        }
+      }
+    }
+  }
+}
+
 /** Throws a descriptive error when a chart fails the format's structural rules. */
 export function assertChartStructure(value: Chart): void {
   assertChartHeaderStructure(value);
   (value.judgeLineList ?? []).forEach((line, lineIndex) => {
     assertJudgeLineStructure(line, lineIndex);
   });
+  assertBlockAreaListStructure(value.blockAreaList);
 }

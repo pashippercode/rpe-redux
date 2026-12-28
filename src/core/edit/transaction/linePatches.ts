@@ -1,10 +1,11 @@
 /** Owns judge-line patch compatibility and parent-relation validation. */
 import { lineParentIndex, type Chart, type JudgeLine } from "../../global/chart/chart.ts";
 import { isChartObjectId, type ChartObjectId } from "../../global/chart/identity.ts";
+import { NOISE_LINE_FIELD } from "../../global/chart/noise/noiseLineSettings.ts";
 import { isRecord } from "../../utils/guards.ts";
 import { JUDGE_LINE_STRUCTURAL_FIELDS, type TransactionIssue } from "./contract.ts";
 
-const LINE_PATCH_BLOCKLIST = new Set<string>(JUDGE_LINE_STRUCTURAL_FIELDS);
+const LINE_PATCH_BLOCKLIST = new Set<string>([...JUDGE_LINE_STRUCTURAL_FIELDS, NOISE_LINE_FIELD]);
 
 type ApplyPatch = (
   target: Record<string, unknown>,

@@ -146,6 +146,8 @@ const HANDLE_METHODS = {
     ["parentId", "chart.read", "read", false],
     ["note", "chart.read", "read", false],
     ["event", "chart.read", "read", false],
+    ["blockAreas", "chart.read", "read", false],
+    ["blockArea", "chart.read", "read", false],
   ],
   beats: [
     ["add", "chart.read", "read", false],

@@ -65,6 +65,33 @@ test("chart schema documents every easing preset on Event and in its notes", () 
   assert.match(document.notes.join(" "), /29 Elastic InOut/iu);
 });
 
+test("chart and transaction schemas document native blockAreas contracts", () => {
+  const chartDoc = chartSchema("chart");
+  assert.deepEqual(chartDoc.jsonSchema.properties.blockAreaList.items, {
+    $ref: "#/$defs/BlockArea",
+  });
+  assert.ok(chartDoc.jsonSchema.$defs.BlockAreaPoint);
+  assert.ok(chartDoc.jsonSchema.$defs.BlockAreaInterval);
+  assert.ok(chartDoc.jsonSchema.$defs.BlockAreaEvent);
+  assert.ok(chartDoc.jsonSchema.$defs.BlockArea);
+  const chartNotes = chartDoc.notes.join(" ");
+  assert.match(chartNotes, /scaleXEvents\/scaleYEvents/u);
+  assert.match(chartNotes, /isInvert/u);
+  assert.match(chartNotes, /isSubtract/u);
+  assert.match(chartNotes, /readyFlash/u);
+  assert.match(chartNotes, /1000000,0,1/u);
+
+  const txDoc = chartSchema("transaction");
+  assert.ok(txDoc.jsonSchema.properties.blockAreas.properties.insert);
+  assert.ok(txDoc.jsonSchema.properties.blockAreas.properties.update);
+  assert.ok(txDoc.jsonSchema.properties.blockAreas.properties.delete);
+  const txNotes = txDoc.notes.join(" ");
+  assert.match(txNotes, /scaleXEvents\/scaleYEvents/u);
+  assert.match(txNotes, /isInvert/u);
+  assert.match(txNotes, /readyFlash/u);
+  assert.match(txNotes, /1000000,0,1/u);
+});
+
 test("the editor bridge exposes the chart schema without a document", async () => {
   const adapter = createMcpAdapter({
     state: () => ({

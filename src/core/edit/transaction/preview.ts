@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- owns transaction planning, validation, LRU preview caching, and commit consumption. */
 /** Plans, caches, and consumes script transaction previews without touching history. */
 import { assertChart, normalizeChartObjectIds, type Chart } from "../../global/chart/chart.ts";
 import {
@@ -112,12 +113,23 @@ type PlannedTransactionDraft = Omit<PlannedTransaction, "dispose">;
 type TransactionPlanOutcome =
   { readonly plan: PlannedTransactionDraft } | { readonly result: ChartTransactionResult };
 
+/** Maximum active preview plans retained per owner inside one editor session. */
+export const MAX_PREVIEW_PLANS_PER_OWNER = 4;
+/** Maximum active preview plans retained across all owners inside one editor session. */
+export const MAX_PREVIEW_PLANS_PER_SESSION = 16;
+
 const previewPlans = new WeakMap<EditorSession, Map<string, PlannedTransaction>>();
 const previewPlansById = new Map<string, PlannedTransaction>();
 const previewSubscriptions = new WeakMap<EditorSession, () => void>();
 /** Charts whose complete noise-line state has already passed transaction validation. */
 const validatedNoiseCharts = new WeakSet<object>();
 let nextPreviewId = 1;
+
+/** Move a cached preview to the most-recently-used tail of its session map. */
+function touchPlan(plans: Map<string, PlannedTransaction>, plan: PlannedTransaction): void {
+  plans.delete(plan.previewId);
+  plans.set(plan.previewId, plan);
+}
 
 /** Ownership constraints when resolving an uncommitted preview chart by id. */
 export interface PreviewTransactionLookupOptions {
@@ -155,6 +167,10 @@ export function getPreviewTransactionChart(
   if (fingerprint(plan.session.chart) !== plan.beforeFingerprint) {
     clearPlan(plan.session, plan);
     return null;
+  }
+  const plans = previewPlans.get(plan.session);
+  if (plans) {
+    touchPlan(plans, plan);
   }
   return plan.chart;
 }
@@ -238,6 +254,25 @@ function storePlan(plan: PlannedTransactionDraft): PlannedTransaction {
   const stored: PlannedTransaction = { ...plan, dispose: () => undefined };
   plans.set(stored.previewId, stored);
   previewPlansById.set(stored.previewId, stored);
+  const ownerPlans: PlannedTransaction[] = [];
+  for (const candidate of plans.values()) {
+    if (candidate.owner === stored.owner) {
+      ownerPlans.push(candidate);
+    }
+  }
+  while (ownerPlans.length > MAX_PREVIEW_PLANS_PER_OWNER) {
+    const evicted = ownerPlans.shift();
+    if (evicted) {
+      clearPlan(plan.session, evicted);
+    }
+  }
+  while (plans.size > MAX_PREVIEW_PLANS_PER_SESSION) {
+    const oldest = plans.values().next().value;
+    if (!oldest) {
+      break;
+    }
+    clearPlan(plan.session, oldest);
+  }
   return stored;
 }
 
@@ -565,6 +600,9 @@ export function previewChartTransaction(
       : undefined;
     const currentFingerprint = fingerprint(session.chart);
     if (active) {
+      if (plans) {
+        touchPlan(plans, active);
+      }
       return previewResultFor(active);
     }
     if (

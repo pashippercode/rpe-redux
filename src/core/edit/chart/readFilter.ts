@@ -29,7 +29,8 @@ export const DEFAULT_PAGE_SIZE = 50;
 export const MAX_PAGE_SIZE = 100;
 
 /** Collection names supported by paged chart reads. */
-export type ChartReadCollectionName = "metadata" | "timing" | "lines" | "notes" | "events";
+export type ChartReadCollectionName =
+  "metadata" | "timing" | "lines" | "notes" | "events" | "blockAreas";
 
 /** Lightweight judge-line summary computed without cloning notes or events. */
 export interface ChartReadLineSummary {
@@ -351,7 +352,9 @@ export function decodeCursor(value: string): ChartReadCursor | null {
     }
     const cursor = parsed as Partial<ChartReadCursor>;
     if (
-      !["metadata", "timing", "lines", "notes", "events"].includes(cursor.collection ?? "") ||
+      !["metadata", "timing", "lines", "notes", "events", "blockAreas"].includes(
+        cursor.collection ?? "",
+      ) ||
       (cursor.chartFingerprint !== null && typeof cursor.chartFingerprint !== "string") ||
       !Number.isSafeInteger(cursor.generation) ||
       !Number.isSafeInteger(cursor.offset) ||

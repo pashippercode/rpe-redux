@@ -1,12 +1,14 @@
+/* eslint-disable max-lines -- official format import (including v4 blockAreaList) and export share one format contract. */
 /**
  * Converts between Phigros official chart JSON and the editor's RPE chart.
  *
  * Official charts use one fixed BPM per judge line, 1/32-beat time units,
- * normalized move coordinates, 0..1 opacity and linear-only events. RPE charts
- * use a global tempo map, beat triples, 1350x900 line coordinates, 0..255
- * opacity and easing. Import keeps every basic playable feature; export samples
- * the runtime into 1/32-beat linear events and reports the RPE features the
- * official format cannot carry.
+ * normalized move coordinates, 0..1 opacity, linear-only line events, and
+ * optional Phigros v4 `blockAreaList` noise areas timed in seconds. RPE charts
+ * use a global tempo map, beat triples, 1350x900 coordinates, 0..255 opacity
+ * and easing. Import preserves playable lines and converts official noise areas
+ * into RPE `blockAreaList`; export samples lines into 1/32-beat linear events
+ * and reports the RPE features the official format cannot carry.
  */
 import {
   type Chart,
@@ -15,12 +17,13 @@ import {
   type JudgeLineNote,
   lineParentIndex,
 } from "../chart.ts";
+import type { BlockArea, BlockAreaEvent, BlockAreaPoint } from "../noise/blockArea.ts";
 import { noteIsAbove, NOTE_ABOVE, NOTE_BELOW } from "../noteDirection.ts";
 import { CONTROL_TRACKS } from "../chartTracks.ts";
 import { judgeLineTraits } from "../line/lineTraits.ts";
 import { noteIsFake } from "../optionalFeatures.ts";
 import { SceneRuntime } from "../runtime/scene.ts";
-import { beatValue } from "../timing/beat.ts";
+import { beatCopy, beatValue, compareBeats, type Beat } from "../timing/beat.ts";
 import { TempoMap, tempoForBpmFactor, type TempoSource } from "../timing/tempo.ts";
 import { isRecord } from "../../../utils/guards.ts";
 import {
@@ -34,6 +37,7 @@ import {
   type ConvertedExternalChart,
   type ExternalChartMetadata,
   type SerializedExternalChart,
+  beatFromNumber,
   emptyLayer,
   finiteNumber,
   makeChart,
@@ -341,6 +345,257 @@ function finishLine(
   return line;
 }
 
+/** Official fixed ready-flash lead duration in seconds (`BLOCK_FADE_DURATION`). */
+const OFFICIAL_BLOCK_READY_FLASH = 0.5;
+
+/**
+ * Exact RPE easing ids for official block-area `easeType` 0..11 (`n = floor((type-1)/3)+2`).
+ * Type 12 (Quint InOut) splits into Quint In (15) + Quint Out (14); 13/14 are Zero/One steps.
+ */
+const OFFICIAL_BLOCK_EASE_TO_RPE: readonly number[] = [1, 5, 4, 7, 9, 8, 12, 11, 10, 13, 15, 14];
+
+/** One validated official block-area keyframe along a single channel. */
+interface OfficialTrackPoint {
+  time: number;
+  value: number;
+  easeType: number;
+  anchor?: BlockAreaPoint;
+}
+
+/** Return a finite number or null; when `fallback` is given, `undefined` yields it. */
+function readFinite(value: unknown, fallback?: number): number | null {
+  if (value === undefined && fallback !== undefined) {
+    return fallback;
+  }
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Parse an official `{ x, y }` point; missing keys default to `(0, 0)` only when allowed. */
+function parseOfficialPoint(value: unknown, allowMissing = false): BlockAreaPoint | null {
+  if (value === undefined) {
+    return allowMissing ? { x: 0, y: 0 } : null;
+  }
+  if (!isRecord(value)) {
+    return null;
+  }
+  const x = readFinite(value.x);
+  const y = readFinite(value.y);
+  return x !== null && y !== null ? { x, y } : null;
+}
+
+/** Parse an official block-area `easeType` in `0..14` (omitted defaults to 0 / Linear). */
+function parseOfficialEaseType(value: unknown): number | null {
+  if (value === undefined) {
+    return 0;
+  }
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 14
+    ? value
+    : null;
+}
+
+/** Ensure `beat` never precedes `floor` after rational quantization. */
+function clampOrderedBeat(beat: Beat, floor: Beat): Beat {
+  return compareBeats(beat, floor) < 0 ? beatCopy(floor) : beat;
+}
+
+/** Convert sorted official block-area keyframes for one channel into RPE events. */
+function buildOfficialBlockTrack(
+  points: readonly OfficialTrackPoint[],
+  kind: "move" | "rotate" | "scale",
+  appearSec: number,
+  disappearSec: number,
+  toBeat: (seconds: number) => Beat,
+  warnings: WarningLog,
+): BlockAreaEvent[] {
+  if (!points.length) {
+    return [];
+  }
+  const events: BlockAreaEvent[] = [];
+  const push = (
+    startTime: Beat,
+    endTime: Beat,
+    start: number,
+    end: number,
+    easingType: number,
+    anchor?: BlockAreaPoint,
+    stepFrom?: number,
+    stepTo?: number,
+  ): void => {
+    const event: BlockAreaEvent = {
+      ...makeEvent(0, 0, start, end, easingType),
+      startTime: beatCopy(startTime),
+      endTime: clampOrderedBeat(endTime, startTime),
+    };
+    if (anchor) {
+      event.anchor = { x: anchor.x, y: anchor.y };
+    }
+    if (stepFrom !== undefined && stepTo !== undefined) {
+      event.transformStart = stepFrom;
+      event.transformEnd = stepTo;
+      event.transformStep = true;
+    }
+    events.push(event);
+  };
+  const first = points[0];
+  if (points.length === 1) {
+    const s = toBeat(Math.min(appearSec, first.time));
+    push(s, toBeat(Math.max(first.time, disappearSec)), first.value, first.value, 1, first.anchor);
+    return events;
+  }
+  if (first.easeType !== 14 && (first.time > appearSec || first.easeType === 13)) {
+    const s = toBeat(Math.min(appearSec, first.time));
+    push(s, toBeat(first.time), first.value, first.value, 1, first.anchor);
+  }
+  for (let i = 0; i + 1 < points.length; i += 1) {
+    const curr = points[i];
+    const next = points[i + 1];
+    const startSec = i === 0 && curr.easeType === 14 ? Math.min(appearSec, curr.time) : curr.time;
+    const s = toBeat(startSec);
+    const e = clampOrderedBeat(toBeat(next.time), s);
+    const { value: v0, easeType, anchor } = curr;
+    const v1 = next.value;
+    if (easeType === 13) {
+      if (v0 !== v1) {
+        push(e, e, v0, v1, 1, anchor, kind !== "move" ? v0 : undefined, v1);
+      }
+    } else if (easeType === 14) {
+      const step = kind !== "move" && v0 !== v1;
+      push(s, e, v1, v1, 1, anchor, step ? v0 : undefined, step ? v1 : undefined);
+    } else if (easeType === 12) {
+      const mid = (v0 + v1) / 2;
+      if (compareBeats(e, s) === 0 || v0 === v1) {
+        push(s, e, v0, v1, 1, anchor);
+      } else if (kind === "scale" && mid === 0) {
+        warnings.add(
+          "An official blockAreaList zero-crossing Quint InOut scale curve was approximated as Quart InOut.",
+        );
+        push(s, e, v0, v1, 13, anchor);
+      } else {
+        const m = clampOrderedBeat(toBeat((curr.time + next.time) / 2), s);
+        push(s, m, v0, mid, 15, anchor);
+        push(m, clampOrderedBeat(e, m), mid, v1, 14, anchor);
+      }
+    } else {
+      push(s, e, v0, v1, OFFICIAL_BLOCK_EASE_TO_RPE[easeType] ?? 1, anchor);
+    }
+  }
+  return events;
+}
+
+/** Parse and normalize one official `blockAreaList` entry, or return null when invalid. */
+function parseOfficialBlockArea(
+  raw: unknown,
+  chartBpm: number,
+  warnings: WarningLog,
+): BlockArea | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const bl = parseOfficialPoint(raw.bottomLeftPercentage, true);
+  const tr = parseOfficialPoint(raw.topRightPercentage, true);
+  const appearSec = readFinite(raw.appearTime, 0);
+  const rawEnable = readFinite(raw.enableTime, 0);
+  const rawDisable = readFinite(raw.disableTime, 0);
+  const rawDisappear = readFinite(raw.disappearTime, 0);
+  const isSubtract =
+    raw.isSubtract === undefined
+      ? false
+      : typeof raw.isSubtract === "boolean"
+        ? raw.isSubtract
+        : null;
+  const moveRaw = raw.moveEvents == null ? [] : raw.moveEvents;
+  const rotateRaw = raw.rotateEvents == null ? [] : raw.rotateEvents;
+  const scaleRaw = raw.scaleEvents == null ? [] : raw.scaleEvents;
+  if (
+    !bl ||
+    !tr ||
+    appearSec === null ||
+    rawEnable === null ||
+    rawDisable === null ||
+    rawDisappear === null ||
+    isSubtract === null ||
+    !Array.isArray(moveRaw) ||
+    !Array.isArray(rotateRaw) ||
+    !Array.isArray(scaleRaw)
+  ) {
+    return null;
+  }
+  const rpePoint = (p: BlockAreaPoint): BlockAreaPoint => ({
+    x: officialXToRpe(p.x),
+    y: officialYToRpe(p.y),
+  });
+  const moveX: OfficialTrackPoint[] = [];
+  const moveY: OfficialTrackPoint[] = [];
+  const rotatePts: OfficialTrackPoint[] = [];
+  const scaleX: OfficialTrackPoint[] = [];
+  const scaleY: OfficialTrackPoint[] = [];
+  for (const entry of moveRaw) {
+    const time = isRecord(entry) ? readFinite(entry.time) : null;
+    const pos = isRecord(entry) ? parseOfficialPoint(entry.endPosition) : null;
+    const ex = isRecord(entry) ? parseOfficialEaseType(entry.easeTypeX) : null;
+    const ey = isRecord(entry) ? parseOfficialEaseType(entry.easeTypeY) : null;
+    if (time === null || !pos || ex === null || ey === null) {
+      return null;
+    }
+    moveX.push({ time, value: officialXToRpe(pos.x), easeType: ex });
+    moveY.push({ time, value: officialYToRpe(pos.y), easeType: ey });
+  }
+  for (const entry of rotateRaw) {
+    const time = isRecord(entry) ? readFinite(entry.time) : null;
+    const anchor = isRecord(entry) ? parseOfficialPoint(entry.anchor) : null;
+    const rot = isRecord(entry) ? readFinite(entry.rotation) : null;
+    const easeType = isRecord(entry) ? parseOfficialEaseType(entry.easeType) : null;
+    if (time === null || !anchor || rot === null || easeType === null) {
+      return null;
+    }
+    rotatePts.push({ time, value: -rot, easeType, anchor: rpePoint(anchor) });
+  }
+  for (const entry of scaleRaw) {
+    const time = isRecord(entry) ? readFinite(entry.time) : null;
+    const anchor = isRecord(entry) ? parseOfficialPoint(entry.anchor) : null;
+    const scale = isRecord(entry) ? parseOfficialPoint(entry.scale) : null;
+    const ex = isRecord(entry) ? parseOfficialEaseType(entry.easeTypeX) : null;
+    const ey = isRecord(entry) ? parseOfficialEaseType(entry.easeTypeY) : null;
+    if (time === null || !anchor || !scale || ex === null || ey === null) {
+      return null;
+    }
+    const rpeAnchor = rpePoint(anchor);
+    scaleX.push({ time, value: scale.x, easeType: ex, anchor: rpeAnchor });
+    scaleY.push({ time, value: scale.y, easeType: ey, anchor: rpeAnchor });
+  }
+  for (const track of [moveX, moveY, rotatePts, scaleX, scaleY]) {
+    track.sort((left, right) => left.time - right.time);
+  }
+  const enableSec = Math.max(rawEnable, appearSec);
+  const disableSec = Math.max(rawDisable, enableSec);
+  const disappearSec = Math.max(rawDisappear, disableSec);
+  const toBeat = (seconds: number): Beat => beatFromNumber((seconds * chartBpm) / 60);
+  const appearTime = toBeat(appearSec);
+  const enableTime = clampOrderedBeat(toBeat(enableSec), appearTime);
+  const disableTime = clampOrderedBeat(toBeat(disableSec), enableTime);
+  const disappearTime = clampOrderedBeat(toBeat(disappearSec), disableTime);
+  const hasInterval =
+    disableSec > enableSec || (appearSec < enableSec && enableSec <= disappearSec);
+  const build = (pts: readonly OfficialTrackPoint[], kind: "move" | "rotate" | "scale") =>
+    buildOfficialBlockTrack(pts, kind, appearSec, disappearSec, toBeat, warnings);
+  return {
+    Name: "",
+    bottomLeft: rpePoint(bl),
+    topRight: rpePoint(tr),
+    appearTime,
+    disappearTime,
+    activeIntervals: hasInterval
+      ? [{ startTime: enableTime, endTime: disableTime, readyFlash: OFFICIAL_BLOCK_READY_FLASH }]
+      : [],
+    isInvert: isSubtract,
+    moveXEvents: build(moveX, "move"),
+    moveYEvents: build(moveY, "move"),
+    rotateEvents: build(rotatePts, "rotate"),
+    scaleXEvents: build(scaleX, "scale"),
+    scaleYEvents: build(scaleY, "scale"),
+  };
+}
+
 /** Parse one official chart object into a valid RPE chart. */
 export function parseOfficialChart(
   value: unknown,
@@ -350,15 +605,28 @@ export function parseOfficialChart(
     throw new Error("The file is not a Phigros official chart.");
   }
   const formatVersion = finiteNumber(value.formatVersion, 3);
-  if (formatVersion !== 1 && formatVersion !== 3) {
+  if (formatVersion !== 1 && formatVersion !== 3 && formatVersion !== 4) {
     throw new Error(`Unsupported Phigros formatVersion: ${formatVersion}`);
   }
   const rawLines = value.judgeLineList.filter(isRecord);
   const baseBpm = positiveNumber(rawLines[0]?.bpm, 120);
+  const chartBpm = roundNumber(baseBpm, 6);
   const center = officialNoteCenter(rawLines);
   const warnings = new WarningLog();
-  if (Array.isArray(value.blockAreaList) && value.blockAreaList.length) {
-    warnings.add("Official blockAreaList (noise areas) was not imported.");
+  const blockAreas: BlockArea[] = [];
+  if (value.blockAreaList !== undefined && value.blockAreaList !== null) {
+    if (!Array.isArray(value.blockAreaList)) {
+      warnings.add("Official blockAreaList was not an array and was skipped.");
+    } else {
+      for (const entry of value.blockAreaList) {
+        const parsedArea = parseOfficialBlockArea(entry, chartBpm, warnings);
+        if (parsedArea) {
+          blockAreas.push(parsedArea);
+        } else {
+          warnings.add("An invalid official blockAreaList entry was skipped.");
+        }
+      }
+    }
   }
   const pending = rawLines.map((line) => parseLine(line, formatVersion, baseBpm, center, warnings));
   let endBeat = 1;
@@ -379,6 +647,9 @@ export function parseOfficialChart(
     metadata.offsetMs ?? finiteNumber(value.offset, 0) * 1000,
     lines,
   );
+  if (blockAreas.length) {
+    chart.blockAreaList = blockAreas;
+  }
   return { chart, warnings: warnings.values };
 }
 

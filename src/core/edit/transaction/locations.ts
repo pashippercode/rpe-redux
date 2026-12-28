@@ -24,6 +24,7 @@ import {
   type MutableEventLayer,
 } from "../../global/chart/chart.ts";
 import { isChartObjectId, type ChartObjectId } from "../../global/chart/identity.ts";
+import { BLOCK_AREA_EVENT_TRACKS } from "../../global/chart/noise/blockArea.ts";
 import { isRecord } from "../../utils/guards.ts";
 
 const ROOT_EVENT_KEYS = ["effects", "shaderEvents"] as const;
@@ -394,8 +395,20 @@ export function collectChartObjectIds(chart: Chart): Set<ChartObjectId> {
   }
   if (Array.isArray(chart.blockAreaList)) {
     for (const area of chart.blockAreaList) {
-      if (isRecord(area)) {
-        add(area.id);
+      if (!isRecord(area)) {
+        continue;
+      }
+      add(area.id);
+      for (const track of BLOCK_AREA_EVENT_TRACKS) {
+        const events = area[track];
+        if (!Array.isArray(events)) {
+          continue;
+        }
+        for (const event of events) {
+          if (isRecord(event)) {
+            add(event.id);
+          }
+        }
       }
     }
   }

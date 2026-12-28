@@ -1436,6 +1436,17 @@ func (r *Rooms) checkEncryptedLocksLocked(room *collabRoom, actorID string, lock
 // line, or object lease covering it.
 func (r *Rooms) checkLocksLocked(room *collabRoom, actorID string, changes []collabChange) *collabError {
 	keys := collabChangeLockKeys(changes)
+	now := time.Now().UnixMilli()
+	r.sweepLocksLocked(now)
+	if keys.chart {
+		// A chart-wide edit collides with any active lease held by another member.
+		for id, lock := range room.Locks {
+			if lock.OwnerID != actorID && lock.ExpiresAt > now {
+				return collabFailure("locked", "Object is locked by another member: "+id)
+			}
+		}
+		return nil
+	}
 	ids := make(map[string]struct{})
 	// A chart lease blocks every change, not only chart-wide ones.
 	ids["chart"] = struct{}{}
@@ -1445,8 +1456,6 @@ func (r *Rooms) checkLocksLocked(room *collabRoom, actorID string, changes []col
 	for _, id := range keys.objects {
 		ids[id] = struct{}{}
 	}
-	now := time.Now().UnixMilli()
-	r.sweepLocksLocked(now)
 	for id := range ids {
 		if lock, ok := room.Locks[id]; ok && lock.OwnerID != actorID && lock.ExpiresAt > now {
 			return collabFailure("locked", "Object is locked by another member: "+id)

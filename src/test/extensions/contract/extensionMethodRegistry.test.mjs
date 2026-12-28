@@ -107,6 +107,8 @@ test("the completeness check accepts a facade built from the registry", () => {
   assert.equal(lookupMethod("chart", "lines")?.capability, "chart.read");
   assert.equal(lookupMethod("chart", "notes")?.capability, "chart.read");
   assert.equal(lookupMethod("chart", "events")?.capability, "chart.read");
+  assert.equal(lookupMethod("chart", "blockAreas")?.capability, "chart.read");
+  assert.equal(lookupMethod("chart", "blockArea")?.capability, "chart.read");
   assert.equal(lookupMethod("project", "document")?.capability, "project.read");
   assert.equal(lookupMethod("", "ui.notice")?.capability, "ui.notice");
 });

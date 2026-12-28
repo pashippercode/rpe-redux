@@ -46,6 +46,7 @@ interface ChartTransactionRequest {
   lines?: { insert?: LineInsert[]; update?: LineUpdate[]; delete?: ChartObjectId[] };
   notes?: { insert?: NoteInsert[]; update?: NoteUpdate[]; delete?: ChartObjectId[] };
   events?: { insert?: EventInsert[]; update?: EventUpdate[]; delete?: ChartObjectId[] };
+  blockAreas?: TransactionBlockAreaOperations;
 }
 ```
 
@@ -81,7 +82,7 @@ interface ChartTransactionRequest {
 
 ## ChartReadCollection
 
-`chart.read` 接受的集合名：`metadata`、`timing`、`lines`、`notes` 或 `events`。
+`chart.read` 接受的集合名：`metadata`、`timing`、`lines`、`notes`、`events` 或 `blockAreas`。
 
 ## Timing
 
@@ -89,7 +90,17 @@ interface ChartTransactionRequest {
 
 ## 整集合读取
 
-`chart.read(collection, options?)` 始终返回 `ApiResult<readonly ChartReadItem<Collection>[]>`。宿主在内部透明分页，因此调用者看不到 cursor、offset、limit、total 或 `hasMore`。常用集合仍保留稳定便利方法：`chart.metadata()`、`chart.lines()`、`chart.notes()` 和 `chart.events()`。`chart.read("lines", { projection: "summary" })` 返回轻量判定线摘要。
+`chart.read(collection, options?)` 始终返回 `ApiResult<readonly ChartReadItem<Collection>[]>`。宿主在内部透明分页，因此调用者看不到 cursor、offset、limit、total 或 `hasMore`。常用集合仍保留稳定便利方法：`chart.metadata()`、`chart.lines()`、`chart.notes()`、`chart.events()`、`chart.blockAreas()` 和 `chart.blockArea(id)`。`chart.read("lines", { projection: "summary" })` 返回轻量判定线摘要。
+
+## ChartReadBlockArea 与噪域类型
+
+原生噪域存放在根字段 `chart.blockAreaList`，公共类型包含 `ChartReadBlockArea`、`BlockArea`、`BlockAreaPoint`、`BlockAreaInterval`、`BlockAreaEvent`、`BlockAreaEventTrackName` 和 `TransactionBlockAreaOperations`：
+
+- `scaleXEvents` / `scaleYEvents` 是相对基础盒宽高的倍率（默认 `1`），并非像素；只有 `1×1` 单位盒时数值才等价于像素宽高。
+- 反相字段统一使用 `isInvert`，禁止使用 `isSubtract`。
+- `activeIntervals[].readyFlash` 单位为秒（非负数字）或布尔值（省略或 `true` 默认 `0.5s`，`false` 关闭预闪）。
+- `chart.read("blockAreas", options)` 的拍/秒时间窗按 `appearTime..disappearTime` 重叠匹配；默认开放哨兵 `[1000000, 0, 1]` 会命中任意窗口。
+- AI 写入旧 `_reduxNoiseLine` 字段会被硬拒绝，请统一改用原生 `blockAreas`。
 
 ## ChartReadItem
 
