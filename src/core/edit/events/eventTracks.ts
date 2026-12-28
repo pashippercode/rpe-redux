@@ -39,6 +39,35 @@ const activeViews = new WeakMap<readonly BlockAreaInterval[], JudgeLineEvent[]>(
 /** A projected activation interval; events carry a fixed value of 1. */
 export interface NoiseActiveEvent extends JudgeLineEvent {
   readyFlash?: number | boolean;
+  [extra: string]: unknown;
+}
+
+const SYNTHETIC_NOISE_EVENT_FIELDS: ReadonlySet<string> = new Set([
+  "startTime",
+  "endTime",
+  "readyFlash",
+  "start",
+  "end",
+  "easingType",
+  "easingLeft",
+  "easingRight",
+  "bezier",
+  "bezierPoints",
+  "linkgroup",
+  "isFake",
+  "id",
+  "inst",
+  "trajectory",
+  "font",
+]);
+
+/** Return whether an interval `readyFlash` value is omitted, boolean, or a non-negative finite number. */
+function isValidReadyFlash(value: unknown): value is undefined | boolean | number {
+  return (
+    value === undefined ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value) && value >= 0)
+  );
 }
 
 /**
@@ -47,6 +76,7 @@ export interface NoiseActiveEvent extends JudgeLineEvent {
  * Events stay the timeline's unit of interaction, but the stored schema is the
  * interval list. The cache is keyed by that list so an unchanged chart keeps one
  * stable array and the timeline's event indexes do not rebuild every frame.
+ * Unknown interval fields are preserved so read-modify-write loops do not drop them.
  */
 export function noiseActiveEvents(line: JudgeLine | undefined): JudgeLineEvent[] {
   const intervals = noiseLineSettings(line)?.area.activeIntervals;
@@ -57,14 +87,18 @@ export function noiseActiveEvents(line: JudgeLine | undefined): JudgeLineEvent[]
   if (cached) {
     return cached;
   }
-  const events: NoiseActiveEvent[] = intervals.map((interval) => ({
-    startTime: [...interval.startTime],
-    endTime: [...interval.endTime],
-    start: 1,
-    end: 1,
-    easingType: 1,
-    ...(interval.readyFlash === undefined ? {} : { readyFlash: interval.readyFlash }),
-  }));
+  const events: NoiseActiveEvent[] = intervals.map((interval) => {
+    const { startTime, endTime, readyFlash, ...rest } = interval;
+    return {
+      ...rest,
+      startTime: [...startTime],
+      endTime: [...endTime],
+      start: 1,
+      end: 1,
+      easingType: 1,
+      ...(readyFlash === undefined ? {} : { readyFlash }),
+    };
+  });
   activeViews.set(intervals, events);
   return events;
 }
@@ -218,11 +252,21 @@ export function chartWithEventLists(
         if (event.start !== 1 || event.end !== 1) {
           throw new Error(t("editorPanels.linePanel.noiseActiveInvalid"));
         }
-        const readyFlash = (event as NoiseActiveEvent).readyFlash ?? 0.5;
+        const rawReadyFlash = (event as NoiseActiveEvent).readyFlash;
+        if (!isValidReadyFlash(rawReadyFlash)) {
+          throw new Error(t("editorPanels.linePanel.noiseActiveInvalid"));
+        }
+        const rest: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(event)) {
+          if (!SYNTHETIC_NOISE_EVENT_FIELDS.has(key)) {
+            rest[key] = value;
+          }
+        }
         return {
+          ...rest,
           startTime: [...event.startTime],
           endTime: [...event.endTime],
-          readyFlash,
+          readyFlash: rawReadyFlash === undefined ? 0.5 : rawReadyFlash,
         };
       });
       line._reduxNoiseLine = {

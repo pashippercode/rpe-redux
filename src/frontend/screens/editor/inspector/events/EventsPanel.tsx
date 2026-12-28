@@ -22,6 +22,8 @@ export function EventsPanel() {
     <>
       {eventInspector?.kind === "event" &&
         createElement(eventInspector.component, eventInspector.props)}
+      {eventInspector?.kind === "noise" &&
+        createElement(eventInspector.component, eventInspector.props)}
       {eventInspector?.kind === "shader" &&
         createElement(eventInspector.component, {
           ...eventInspector.props,

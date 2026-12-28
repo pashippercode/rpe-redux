@@ -9,9 +9,13 @@ import {
   formatLineSelectionDisplay,
   parseLineSelectionInput,
 } from "../../../core/edit/state/lineSelectionInput.ts";
-import { formatLineSelectionTokens } from "../../../core/edit/state/lineSelectionTokens.ts";
+import {
+  formatCombinedExpression,
+  formatLineSelectionTokens,
+} from "../../../core/edit/state/lineSelectionTokens.ts";
 
 const LINES = Array.from({ length: 24 }, (_, index) => index);
+const NOISE = Array.from({ length: 8 }, (_, index) => index);
 const GROUPS = [
   { index: 0, name: "", label: "Default", indices: [0, 1] },
   { index: 1, name: "Drums", indices: [4, 5, 6] },
@@ -237,4 +241,281 @@ test("the display text keeps a reversed authored order", () => {
   assert.equal(formatLineSelectionDisplay([5, 3, 1], 3), "5,3,1 (3)");
   const text = formatLineSelectionDisplay([5, 3, 1], 3);
   assert.deepEqual(select(text), [5, 3, 1]);
+});
+
+test("pure noise expressions parse singles, ranges, steps, spacing, all, and annotations", () => {
+  for (const [raw, noiseIndices, noise, noiseCurrent, noiseTokens] of [
+    ["#0", [0], 0, undefined, [{ kind: "noise", index: 0 }]],
+    ["#2-4", [2, 3, 4], 2, undefined, [{ kind: "noiseRange", start: 2, end: 4, step: 1 }]],
+    ["#4-2", [2, 3, 4], 2, undefined, [{ kind: "noiseRange", start: 2, end: 4, step: 1 }]],
+    ["#2:6/2", [2, 4, 6], 2, undefined, [{ kind: "noiseRange", start: 2, end: 6, step: 2 }]],
+    ["#2：6/2", [2, 4, 6], 2, undefined, [{ kind: "noiseRange", start: 2, end: 6, step: 2 }]],
+    ["#2 - 4", [2, 3, 4], 2, undefined, [{ kind: "noiseRange", start: 2, end: 4, step: 1 }]],
+    ["#2 : 6 / 2", [2, 4, 6], 2, undefined, [{ kind: "noiseRange", start: 2, end: 6, step: 2 }]],
+    ["#2-4()", [2, 3, 4], 2, undefined, [{ kind: "noiseRange", start: 2, end: 4, step: 1 }]],
+    ["#2-4(3)", [2, 3, 4], 3, 3, [{ kind: "noiseRange", start: 2, end: 4, step: 1 }]],
+    ["#2-4(#3)", [2, 3, 4], 3, 3, [{ kind: "noiseRange", start: 2, end: 4, step: 1 }]],
+    ["#2-4（#3）", [2, 3, 4], 3, 3, [{ kind: "noiseRange", start: 2, end: 4, step: 1 }]],
+    ["#all", NOISE, 0, undefined, [{ kind: "noiseAll" }]],
+    ["#ALL()", NOISE, 0, undefined, [{ kind: "noiseAll" }]],
+    ["#all(1)", NOISE, 1, 1, [{ kind: "noiseAll" }]],
+    ["( #2 )", [2], 2, undefined, [{ kind: "noise", index: 2 }]],
+    ["(#2)", [2], 2, undefined, [{ kind: "noise", index: 2 }]],
+  ]) {
+    const parsed = parseLineSelectionInput(raw, LINES, GROUPS, NOISE);
+    assert.ok(parsed, raw);
+    assert.equal(parsed.line, -1, raw);
+    assert.deepEqual(parsed.lines, [], raw);
+    assert.equal(parsed.current, undefined, raw);
+    assert.deepEqual(parsed.noiseIndices, noiseIndices, raw);
+    assert.equal(parsed.noise, noise, raw);
+    assert.equal(parsed.noiseCurrent, noiseCurrent, raw);
+    assert.deepEqual(parsed.noiseTokens, noiseTokens, raw);
+    assert.deepEqual(parsed.tokens, noiseTokens, raw);
+  }
+});
+
+test("mixed judge-line and noise expressions stay strictly separated", () => {
+  const cases = [
+    {
+      raw: "1-3(1) #2-4()",
+      line: 1,
+      lines: [1, 2, 3],
+      current: 1,
+      noise: 2,
+      noiseIndices: [2, 3, 4],
+      noiseCurrent: undefined,
+      tokens: [
+        { kind: "range", start: 1, end: 3, step: 1 },
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+      ],
+    },
+    {
+      raw: "1-3 (1) #2-4 (#3)",
+      line: 1,
+      lines: [1, 2, 3],
+      current: 1,
+      noise: 3,
+      noiseIndices: [2, 3, 4],
+      noiseCurrent: 3,
+      tokens: [
+        { kind: "range", start: 1, end: 3, step: 1 },
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+      ],
+    },
+    {
+      raw: "1-3(1)#2-4()",
+      line: 1,
+      lines: [1, 2, 3],
+      current: 1,
+      noise: 2,
+      noiseIndices: [2, 3, 4],
+      noiseCurrent: undefined,
+      tokens: [
+        { kind: "range", start: 1, end: 3, step: 1 },
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+      ],
+    },
+    {
+      raw: "1-3(1), #2-4(3)",
+      line: 1,
+      lines: [1, 2, 3],
+      current: 1,
+      noise: 3,
+      noiseIndices: [2, 3, 4],
+      noiseCurrent: 3,
+      tokens: [
+        { kind: "range", start: 1, end: 3, step: 1 },
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+      ],
+    },
+    {
+      raw: "#2-4(3) 1-3(1)",
+      line: 1,
+      lines: [1, 2, 3],
+      current: 1,
+      noise: 3,
+      noiseIndices: [2, 3, 4],
+      noiseCurrent: 3,
+      tokens: [
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+        { kind: "range", start: 1, end: 3, step: 1 },
+      ],
+    },
+    {
+      raw: "Drums #0,#2-4()",
+      line: 4,
+      lines: [4, 5, 6],
+      current: undefined,
+      noise: 0,
+      noiseIndices: [0, 2, 3, 4],
+      noiseCurrent: undefined,
+      tokens: [
+        { kind: "group", group: 1, name: "Drums" },
+        { kind: "noise", index: 0 },
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+      ],
+    },
+    {
+      raw: "Lead A (11), #2-4()",
+      line: 11,
+      lines: [10, 11],
+      current: 11,
+      noise: 2,
+      noiseIndices: [2, 3, 4],
+      noiseCurrent: undefined,
+      tokens: [
+        { kind: "group", group: 2, name: "Lead A" },
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+      ],
+    },
+    {
+      raw: "1-3() #2-4(2)",
+      line: 1,
+      lines: [1, 2, 3],
+      current: undefined,
+      noise: 2,
+      noiseIndices: [2, 3, 4],
+      noiseCurrent: 2,
+      tokens: [
+        { kind: "range", start: 1, end: 3, step: 1 },
+        { kind: "noiseRange", start: 2, end: 4, step: 1 },
+      ],
+    },
+    {
+      raw: "1-3()",
+      line: 1,
+      lines: [1, 2, 3],
+      current: undefined,
+      noise: null,
+      noiseIndices: [],
+      noiseCurrent: undefined,
+      tokens: [{ kind: "range", start: 1, end: 3, step: 1 }],
+    },
+  ];
+
+  for (const expected of cases) {
+    const parsed = parseLineSelectionInput(expected.raw, LINES, GROUPS, NOISE);
+    assert.ok(parsed, expected.raw);
+    assert.equal(parsed.line, expected.line, expected.raw);
+    assert.deepEqual(parsed.lines, expected.lines, expected.raw);
+    assert.equal(parsed.current, expected.current, expected.raw);
+    assert.equal(parsed.noise, expected.noise, expected.raw);
+    assert.deepEqual(parsed.noiseIndices, expected.noiseIndices, expected.raw);
+    assert.equal(parsed.noiseCurrent, expected.noiseCurrent, expected.raw);
+    assert.deepEqual(parsed.tokens, expected.tokens, expected.raw);
+    assert.deepEqual(
+      parsed.noiseTokens,
+      expected.tokens.filter(
+        (token) =>
+          token.kind === "noise" || token.kind === "noiseRange" || token.kind === "noiseAll",
+      ),
+      expected.raw,
+    );
+  }
+});
+
+test("combined expressions round-trip through formatCombinedExpression and parseLineSelectionInput", () => {
+  for (const raw of [
+    "1-3(1) #2-4()",
+    "Lead A (11), #2-4()",
+    "1-3(1) #2-4(3)",
+    "1-3 (1)",
+    "#0",
+    "#2-4()",
+    "#2-4(2)",
+    "#all()",
+    "Drums #0,#2-4()",
+    "1-3() #2-4(2)",
+  ]) {
+    const first = parseLineSelectionInput(raw, LINES, GROUPS, NOISE);
+    assert.ok(first, raw);
+    const formatted = formatCombinedExpression({
+      lineTokens: first.tokens,
+      lines: first.lines,
+      activeLine: first.current ?? null,
+      groups: GROUPS,
+      noiseTokens: first.noiseTokens,
+      noiseIndices: first.noiseIndices,
+      activeNoise: first.noiseCurrent ?? null,
+    });
+    const second = parseLineSelectionInput(formatted, LINES, GROUPS, NOISE);
+    assert.ok(second, `${raw} -> ${formatted}`);
+    assert.deepEqual(second.lines, first.lines, `${raw} -> ${formatted}`);
+    assert.equal(second.current, first.current, `${raw} -> ${formatted}`);
+    assert.deepEqual(second.noiseIndices, first.noiseIndices, `${raw} -> ${formatted}`);
+    assert.equal(second.noiseCurrent, first.noiseCurrent, `${raw} -> ${formatted}`);
+    assert.deepEqual(second.tokens, first.tokens, `${raw} -> ${formatted}`);
+  }
+
+  const reversed = parseLineSelectionInput("#2-4(3) 1-3(1)", LINES, GROUPS, NOISE);
+  assert.ok(reversed);
+  const formattedReversed = formatCombinedExpression({
+    lineTokens: reversed.tokens,
+    lines: reversed.lines,
+    activeLine: reversed.current ?? null,
+    groups: GROUPS,
+    noiseTokens: reversed.noiseTokens,
+    noiseIndices: reversed.noiseIndices,
+    activeNoise: reversed.noiseCurrent ?? null,
+  });
+  assert.equal(formattedReversed, "1-3(1) #2-4(3)");
+  const reparsedReversed = parseLineSelectionInput(formattedReversed, LINES, GROUPS, NOISE);
+  assert.ok(reparsedReversed);
+  assert.deepEqual(reparsedReversed.lines, reversed.lines);
+  assert.equal(reparsedReversed.current, reversed.current);
+  assert.deepEqual(reparsedReversed.noiseIndices, reversed.noiseIndices);
+  assert.equal(reparsedReversed.noiseCurrent, reversed.noiseCurrent);
+  assert.deepEqual(reparsedReversed.tokens, [
+    { kind: "range", start: 1, end: 3, step: 1 },
+    { kind: "noiseRange", start: 2, end: 4, step: 1 },
+  ]);
+});
+
+test("noise indices clamp to availableNoise and parse when judge lines are empty", () => {
+  const high = parseLineSelectionInput("#99", LINES, GROUPS, NOISE);
+  assert.ok(high);
+  assert.deepEqual(high.noiseIndices, [7]);
+  assert.equal(high.noise, 7);
+
+  const wide = parseLineSelectionInput("#-2:99", LINES, GROUPS, NOISE);
+  assert.ok(wide);
+  assert.deepEqual(wide.noiseIndices, NOISE);
+
+  const clampedAnnotation = parseLineSelectionInput("#2-4(#99)", LINES, GROUPS, NOISE);
+  assert.ok(clampedAnnotation);
+  assert.equal(clampedAnnotation.noise, 7);
+  assert.equal(clampedAnnotation.noiseCurrent, 7);
+
+  const noiseOnly = parseLineSelectionInput("#0", [], [], NOISE);
+  assert.ok(noiseOnly);
+  assert.equal(noiseOnly.line, -1);
+  assert.deepEqual(noiseOnly.lines, []);
+  assert.deepEqual(noiseOnly.noiseIndices, [0]);
+  assert.equal(noiseOnly.noise, 0);
+});
+
+test("malformed noise expressions and unavailable noise lists are refused", () => {
+  for (const raw of [
+    "#",
+    "##0",
+    "#abc",
+    "#2-",
+    "#2:6/0",
+    "#2:6/-1",
+    "#2:6/1.5",
+    "#2:6/",
+    "#2-4(abc)",
+    "#2-4(#)",
+    "#2-4(1",
+    "1-3(1)(2)",
+    "() 1-3",
+    "()",
+  ]) {
+    assert.equal(parseLineSelectionInput(raw, LINES, GROUPS, NOISE), null, raw);
+  }
+
+  for (const raw of ["#0", "1-3(1) #2-4()", "(#2)", "1-3(#2)"]) {
+    assert.equal(parseLineSelectionInput(raw, LINES, GROUPS, []), null, raw);
+  }
 });

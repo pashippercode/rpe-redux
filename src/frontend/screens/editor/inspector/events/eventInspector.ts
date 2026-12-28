@@ -14,6 +14,8 @@ import { getLanguage } from "../../../../../i18n/index.ts";
 import { renderShaderInspector } from "./shader/shaderInspector.ts";
 import type { EventInspectorState } from "./model.ts";
 import type { EventInspectorViewProps, InspectorEventEntry } from "./EventInspectorView.tsx";
+import type { NoiseEventInspectorViewProps } from "./NoiseEventInspectorView.tsx";
+import { resolveSelectedNoiseItems, type SelectedNoiseItem } from "./noiseEventEdits.ts";
 import type { ComponentType } from "react";
 import type { EasingCurvePatch } from "../../../../../design/components/easing/EasingCurveEditor.tsx";
 import type { Timeline } from "../../workspace/timeline/surface/timeline.ts";
@@ -26,6 +28,10 @@ export type { InspectorEventEntry } from "./EventInspectorView.tsx";
 let loadedEventView: ComponentType<EventInspectorViewProps> | null = null;
 /** The in-flight load of the event view module, cleared when it fails. */
 let eventViewLoad: Promise<ComponentType<EventInspectorViewProps>> | null = null;
+/** The noise event view module once loaded; a loaded view publishes in the same commit. */
+let loadedNoiseEventView: ComponentType<NoiseEventInspectorViewProps> | null = null;
+/** The in-flight load of the noise event view module, cleared when it fails. */
+let noiseEventViewLoad: Promise<ComponentType<NoiseEventInspectorViewProps>> | null = null;
 
 /**
  * Loads the event view module and remembers its component.
@@ -47,6 +53,28 @@ export function loadEventInspectorView(): Promise<ComponentType<EventInspectorVi
     },
   );
   return eventViewLoad;
+}
+
+/**
+ * Loads the noise-area event inspector view module and remembers its component.
+ *
+ * Keeping the view in its own chunk matches the event and shader views while
+ * letting pane registration warm it ahead of the first noise timeline click.
+ */
+export function loadNoiseEventInspectorView(): Promise<
+  ComponentType<NoiseEventInspectorViewProps>
+> {
+  noiseEventViewLoad ??= import("./NoiseEventInspectorView.tsx").then(
+    ({ NoiseEventInspectorView }) => {
+      loadedNoiseEventView = NoiseEventInspectorView;
+      return NoiseEventInspectorView;
+    },
+    (error: unknown) => {
+      noiseEventViewLoad = null;
+      throw error;
+    },
+  );
+  return noiseEventViewLoad;
 }
 
 /** Resolve only the first event and count for the inspector header. */
@@ -106,13 +134,37 @@ interface EventRenderContext {
   multiLineMode: string;
   language: string;
   selectionProjectionRevision: number;
+  noiseItems: SelectedNoiseItem[];
   shaderAssets: string;
 }
 
 /** The last published context per inspector state; see `noteInspector.ts`. */
 const renderContexts = new WeakMap<EventInspectorState, EventRenderContext>();
 
-/** Publishes the event or shader inspector for the current selection. */
+/** Compares two noise selections by key, area, and event or interval identity. */
+function sameNoiseItems(left: SelectedNoiseItem[], right: SelectedNoiseItem[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((item, index) => {
+      const other = right[index];
+      if (!other || item.kind !== other.kind || item.key !== other.key) {
+        return false;
+      }
+      if (item.area !== other.area) {
+        return false;
+      }
+      if (item.kind === "event" && other.kind === "event") {
+        return item.event === other.event && item.isUnitSizeBox === other.isUnitSizeBox;
+      }
+      if (item.kind === "active" && other.kind === "active") {
+        return item.interval === other.interval;
+      }
+      return false;
+    })
+  );
+}
+
+/** Publishes the event, noise-area event, or shader inspector for the current selection. */
 export function renderEventInspector(
   session: EditorSession,
   tempo: TempoGrid,
@@ -123,6 +175,7 @@ export function renderEventInspector(
   timeline: Pick<Timeline, "setPreview" | "changed">,
   state: EventInspectorState,
 ): void {
+  const noiseItems = resolveSelectedNoiseItems(session);
   const language = getLanguage();
   const shaderAssets = [...currentDocumentAssetNames()]
     .filter((name) => Boolean(shaderAssetPath(name)))
@@ -139,7 +192,8 @@ export function renderEventInspector(
     previous.multiLineMode === session.multiLineMode &&
     previous.language === language &&
     previous.shaderAssets === shaderAssets &&
-    previous.selectionProjectionRevision === session.selectionProjectionRevision
+    previous.selectionProjectionRevision === session.selectionProjectionRevision &&
+    sameNoiseItems(previous.noiseItems, noiseItems)
   ) {
     return;
   }
@@ -153,16 +207,9 @@ export function renderEventInspector(
     multiLineMode: session.multiLineMode,
     language,
     selectionProjectionRevision: session.selectionProjectionRevision,
+    noiseItems,
     shaderAssets,
   });
-  const entry = summary.entry;
-  state.selectedCount.set(summary.count);
-  if (!entry) {
-    // No selected event means the empty state, which the panel frame renders
-    // itself. Clearing here keeps the view module out of headless publications.
-    state.clear();
-    return;
-  }
   const refresh = () =>
     renderEventInspector(
       session,
@@ -174,6 +221,45 @@ export function renderEventInspector(
       timeline,
       state,
     );
+  if (noiseItems.length > 0) {
+    timeline.setPreview(null);
+    state.selectedCount.set(noiseItems.length);
+    const revision = state.beginUpdate();
+    const noiseProps: NoiseEventInspectorViewProps = {
+      session,
+      tempo,
+      items: noiseItems,
+      reportError,
+      notify,
+      refresh,
+      setLiveEventEdit: (active: boolean) => {
+        session.liveEventEdit = active;
+      },
+      onNudge,
+    };
+    const publishNoise = (component: ComponentType<NoiseEventInspectorViewProps>): void => {
+      if (state.isCurrentUpdate(revision)) {
+        state.inspector.set({ kind: "noise", component, props: noiseProps });
+      }
+    };
+    if (loadedNoiseEventView) {
+      publishNoise(loadedNoiseEventView);
+      return;
+    }
+    if (state.isCurrentUpdate(revision)) {
+      state.inspector.set(null);
+    }
+    void loadNoiseEventInspectorView().then(publishNoise).catch(reportError);
+    return;
+  }
+  const entry = summary.entry;
+  state.selectedCount.set(summary.count);
+  if (!entry) {
+    // No selected event means the empty state, which the panel frame renders
+    // itself. Clearing here keeps the view module out of headless publications.
+    state.clear();
+    return;
+  }
   const onCurvePreview = (patch: EasingCurvePatch | null) => {
     if (!patch?.bezierPoints) {
       timeline.setPreview(null);

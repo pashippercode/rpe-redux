@@ -15,35 +15,35 @@ import { Icon } from "../../../../../design/components/icon/Icon.tsx";
 import { t } from "../../../../../i18n/index.ts";
 import { readTimelineNoteMarqueeColors } from "../../../editor/canvas/palette.ts";
 import { FooterActions, FooterBar } from "../../../../../design/components/footer/FooterBar.tsx";
+import { FooterActions, FooterBar } from "../../../../../design/components/footer/FooterBar.tsx";
 
 interface LineTreeFooterProps {
   deleteEnabled: boolean;
-  selectedGroupHasLines: boolean;
+  deleteLabel: string;
+  canAddNoise: boolean;
   /** Present while several lines are selected, so batch editing stays one press away. */
   multiEditLabel?: string;
   onEditSelection?(): void;
   onBeginCreatePress(event: ReactPointerEvent<HTMLButtonElement>, kind: "line" | "group"): void;
   onEndCreatePress(): void;
   onCreate(kind: "line" | "group", event: ReactMouseEvent<HTMLButtonElement>): void;
+  onCreateNoise(): void;
   onDelete(): void;
 }
 
-/** Add-line, add-group, delete, and multi-edit actions pinned under the list. */
+/** Add-line, add-noise, add-group, delete, and multi-edit actions pinned under the list. */
 export function LineTreeFooter({
   deleteEnabled,
-  selectedGroupHasLines,
+  deleteLabel,
+  canAddNoise,
   multiEditLabel,
   onEditSelection,
   onBeginCreatePress,
   onEndCreatePress,
   onCreate,
+  onCreateNoise,
   onDelete,
 }: LineTreeFooterProps) {
-  const deleteLabel = t(
-    selectedGroupHasLines
-      ? "editorPanels.linePanel.deleteLabel"
-      : "editorPanels.linePanel.deleteGroupLabel",
-  );
   const multiEdit = multiEditLabel && onEditSelection;
   return (
     <FooterBar variant="compact" className="line-tree-footer">
@@ -53,20 +53,27 @@ export function LineTreeFooter({
           <span className="redux-button-label">{multiEditLabel}</span>
         </Button>
       )}
-      <Button
-        type="button"
-        variant={multiEdit ? "outlined" : "solid"}
-        block
-        data-tip-desc={t("editorPanels.linePanel.addLineHint")}
-        onPointerDown={(event) => onBeginCreatePress(event, "line")}
-        onPointerUp={onEndCreatePress}
-        onPointerCancel={onEndCreatePress}
-        onPointerLeave={onEndCreatePress}
-        onClick={(event) => onCreate("line", event)}
-      >
-        <Icon name="plus" size={14} />
-        <span className="redux-button-label">{t("editorPanels.linePanel.addLine")}</span>
-      </Button>
+      <FooterActions className="line-tree-footer-primary">
+        <Button
+          type="button"
+          variant={multiEdit ? "outlined" : "solid"}
+          data-tip-desc={t("editorPanels.linePanel.addLineHint")}
+          onPointerDown={(event) => onBeginCreatePress(event, "line")}
+          onPointerUp={onEndCreatePress}
+          onPointerCancel={onEndCreatePress}
+          onPointerLeave={onEndCreatePress}
+          onClick={(event) => onCreate("line", event)}
+        >
+          <Icon name="plus" size={14} />
+          <span className="redux-button-label">{t("editorPanels.linePanel.addLine")}</span>
+        </Button>
+        {canAddNoise && (
+          <Button type="button" variant="outlined" onClick={onCreateNoise}>
+            <Icon name="plus" size={14} />
+            <span className="redux-button-label">{t("editorPanels.noiseArea.add")}</span>
+          </Button>
+        )}
+      </FooterActions>
       <FooterActions className="line-tree-footer-actions">
         <Button
           type="button"

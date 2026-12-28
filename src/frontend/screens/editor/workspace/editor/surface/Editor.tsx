@@ -1,6 +1,10 @@
 /** Workspace authoring surface: canvas slots, layer selector, stage toasts, and thumbnail. */
 import { useLayoutEffect, useSyncExternalStore, type CSSProperties } from "react";
 import { clampExclusiveTimelineWidth } from "../../../../../../core/edit/timeline/timelineCoordinates.ts";
+import {
+  editorMultiLineNoiseIndices,
+  editorNoiseTimelineActive,
+} from "../../../../../../core/edit/state/publishedValues.ts";
 import { useSetting } from "../../../../settings/useSetting.ts";
 import { LayerButtonsOverlay } from "../../timeline/layers/LayerButtonsOverlay.tsx";
 import { TimelineThumbnailView } from "../../timeline/overview/TimelineThumbnail.tsx";
@@ -13,7 +17,11 @@ import {
 } from "../../runtime/commands/viewControls.ts";
 
 /** Builds the canvas visibility classes from the effective region snapshot. */
-function editorClassName(regions: EditorRegionSnapshot): string {
+function editorClassName(
+  regions: EditorRegionSnapshot,
+  noiseTimelineActive: boolean,
+  effectiveNoiseCount: number,
+): string {
   const classes = ["editor"];
   const showNotes = regions.showNotes;
   const showEvents = regions.showEvents;
@@ -34,9 +42,16 @@ function editorClassName(regions: EditorRegionSnapshot): string {
       classes.push("multi-fill");
     }
   }
-  if (multiLineActive && multiLineMode === "events" && showEvents) {
+  if (multiLineActive && (multiLineMode === "events" || multiLineMode === "noise") && showEvents) {
     classes.push("multi-events");
-    classes.push("multi-fill");
+    if (multiLineMode !== "noise" || effectiveNoiseCount > 1) {
+      classes.push("multi-fill");
+    }
+    if (multiLineMode === "noise") {
+      classes.push("multi-noise");
+    }
+  } else if (!multiLineActive && noiseTimelineActive && showEvents) {
+    classes.push("single-noise");
   }
   if (!multiLineActive && !showNotes && showEvents) {
     classes.push("events-only");
@@ -55,6 +70,17 @@ export function Editor() {
     getEditorRegionSnapshot,
     getEditorRegionSnapshot,
   );
+  const noiseTimelineActive = useSyncExternalStore(
+    editorNoiseTimelineActive.subscribe,
+    editorNoiseTimelineActive.get,
+    editorNoiseTimelineActive.get,
+  );
+  const multiLineNoiseIndices = useSyncExternalStore(
+    editorMultiLineNoiseIndices.subscribe,
+    editorMultiLineNoiseIndices.get,
+    editorMultiLineNoiseIndices.get,
+  );
+  const effectiveNoiseCount = multiLineNoiseIndices.length;
   const densityBarsEnabled = useSetting("timeline-density-bars-enabled", true);
   const exclusiveWidthSetting = useSetting("timeline-exclusive-width", "75");
   const parsedExclusiveWidth = Number(exclusiveWidthSetting);
@@ -70,7 +96,7 @@ export function Editor() {
     String(stripWidthSetting).trim() !== "" && Number.isFinite(parsedStripWidth)
       ? Math.max(8, Math.min(48, parsedStripWidth))
       : 24;
-  const className = `${editorClassName(regions)}${densityBarsEnabled ? "" : " density-bars-hidden"}`;
+  const className = `${editorClassName(regions, noiseTimelineActive, effectiveNoiseCount)}${densityBarsEnabled ? "" : " density-bars-hidden"}`;
   useLayoutEffect(() => {
     // The grid tracks and canvas hosts change together. Resolve the new sizes in
     // the layout phase so the first painted frame already uses the final layout.

@@ -7,12 +7,13 @@
  */
 import { memo, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
 import { Button } from "../../../../../design/components/button/Button.tsx";
+import { Icon } from "../../../../../design/components/icon/Icon.tsx";
 import { ListRow } from "../../../../../design/components/list/ListRow.tsx";
 import { TreeFolder } from "../../../../../design/patterns/tree/TreeFolder.tsx";
 import type { Chart, JudgeLine } from "../../../../../core/global/chart/chart.ts";
 import { t } from "../../../../../i18n/index.ts";
 import { lineDisplayName, lineNameLabel } from "../../../editor/workspace/lineLabels.ts";
-import { lineCardNoteCount } from "./lineTreeModel.ts";
+import { lineCardNoteCount, lineTreeKey } from "./lineTreeModel.ts";
 
 export interface LineRowProps {
   line: JudgeLine;
@@ -214,5 +215,118 @@ export function LineFolderSection({
     >
       {children}
     </TreeFolder>
+  );
+}
+
+/** Props for {@link LineTreeGrid}. */
+export interface LineTreeGridProps {
+  chart: Chart;
+  lines: readonly JudgeLine[];
+  labels: readonly string[];
+  buckets: readonly (readonly number[])[];
+  activeLineIndex: number;
+  activeGroup: number;
+  folderSelected: boolean;
+  noiseSelected: boolean;
+  selectedIndices: ReadonlySet<number>;
+  marqueeHits: ReadonlySet<string> | null;
+  largeTree: boolean;
+  largeTreeLimit: number;
+  windowed(indices: readonly number[]): readonly number[];
+  registerRowRef(index: number, row: HTMLElement | null): void;
+  onPointerDown(event: React.PointerEvent<HTMLElement>): void;
+  onSelectLine(index: number, event?: ReactMouseEvent<HTMLElement>): void;
+  onSelectGroup(group: number): void;
+  noiseSection: ReactNode;
+}
+
+/** Optional card-grid presentation for the judge-line tree and noise group. */
+export function LineTreeGrid({
+  chart,
+  lines,
+  labels,
+  buckets,
+  activeLineIndex,
+  activeGroup,
+  folderSelected,
+  noiseSelected,
+  selectedIndices,
+  marqueeHits,
+  largeTree,
+  largeTreeLimit,
+  windowed,
+  registerRowRef,
+  onPointerDown,
+  onSelectLine,
+  onSelectGroup,
+  noiseSection,
+}: LineTreeGridProps) {
+  return (
+    <div className="line-grid">
+      {labels.map((label, group) => (
+        <FolderDropSection
+          key={`${group}:${label}`}
+          group={group}
+          label={label}
+          className="line-grid-group"
+        >
+          <header
+            className="line-grid-group-header"
+            data-selected={
+              !noiseSelected && folderSelected && group === activeGroup ? "true" : undefined
+            }
+            aria-current={
+              !noiseSelected && folderSelected && group === activeGroup ? "true" : undefined
+            }
+            onClick={() => onSelectGroup(group)}
+          >
+            <Icon name="folder" size={15} />
+            <span className="line-grid-group-label">{label}</span>
+            <small>
+              {t("editorPanels.linePanel.count", {
+                count: buckets[group]?.length ?? 0,
+              })}
+            </small>
+          </header>
+          <div className="line-grid-cards">
+            {buckets[group]?.length ? (
+              windowed(buckets[group]).map((index) => {
+                const line = lines[index];
+                if (!line) {
+                  return null;
+                }
+                const key = lineTreeKey(lines, index);
+                return (
+                  <LineCard
+                    key={key}
+                    chart={chart}
+                    line={line}
+                    index={index}
+                    active={!noiseSelected && index === activeLineIndex}
+                    selected={
+                      !noiseSelected && (marqueeHits?.has(key) ?? selectedIndices.has(index))
+                    }
+                    rowRef={(row) => registerRowRef(index, row)}
+                    onPointerDown={onPointerDown}
+                    onSelect={onSelectLine}
+                  />
+                );
+              })
+            ) : (
+              <p className="line-list-group-empty">{t("editorPanels.linePanel.emptyGroup")}</p>
+            )}
+            {largeTree && (buckets[group]?.length ?? 0) > largeTreeLimit ? (
+              <p className="line-list-group-empty">
+                {t("editorPanels.linePanel.largeChartWindow", {
+                  shown: largeTreeLimit,
+                  total: buckets[group]?.length ?? 0,
+                })}
+              </p>
+            ) : null}
+          </div>
+        </FolderDropSection>
+      ))}
+      {noiseSection}
+    </div>
   );
 }

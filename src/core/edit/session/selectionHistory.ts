@@ -8,10 +8,19 @@
  */
 import { eventList, eventKey } from "../events/eventTracks.ts";
 import type { EventSession } from "../events/eventTracks.ts";
-import { beatValue } from "../../global/chart/timing/beat.ts";
+import { beatValue, compareBeats, isDenseBeat } from "../../global/chart/timing/beat.ts";
 import type { Chart } from "../../global/chart/chart.ts";
 import type { HistoryBeatRange } from "./history.ts";
-import type { EditorSession, EditorFocus, MultiLineMode, SelectionMode } from "./session.ts";
+import {
+  noiseActiveIntervalKey,
+  noiseTrackEventKey,
+  normalizeMultiLineMode,
+  parseNoiseSelectionKey,
+  type EditorSession,
+  type EditorFocus,
+  type MultiLineMode,
+  type SelectionMode,
+} from "./session.ts";
 import { tokensFromLines, type LineSelectionToken } from "../state/lineSelectionTokens.ts";
 
 /** Everything a commit captures around a change so undo can restore it. */
@@ -33,6 +42,10 @@ export interface SelectionState {
   multiLineIndices: number[];
   /** The authored expression behind the line list, in written order. */
   multiLineTokens?: LineSelectionToken[];
+  /** Optional `#` noise-area index filter used in multi-line noise mode. */
+  multiLineNoiseIndices?: number[];
+  /** Selected active intervals and transform events in the noise timeline. */
+  noiseSelection?: string[];
 }
 
 /** Flattens the live selection into a comparable, detached snapshot. */
@@ -63,6 +76,10 @@ export function selectionState(session: EditorSession): SelectionState {
     multiLineMerge: session.multiLineMerge,
     multiLineIndices: [...(session.multiLineIndices ?? [])],
     multiLineTokens: (session.multiLineTokens ?? []).map((token) => ({ ...token })),
+    ...(session.multiLineNoiseIndices?.length
+      ? { multiLineNoiseIndices: [...session.multiLineNoiseIndices] }
+      : {}),
+    ...(session.noiseSelection?.size ? { noiseSelection: [...session.noiseSelection].sort() } : {}),
   };
 }
 
@@ -151,6 +168,9 @@ export function sameSelection(left: SelectionState, right: SelectionState | unde
       JSON.stringify(right.multiLineSelection ?? []) &&
     JSON.stringify(left.multiEventSelection ?? []) ===
       JSON.stringify(right.multiEventSelection ?? []) &&
+    JSON.stringify(left.multiLineNoiseIndices ?? []) ===
+      JSON.stringify(right.multiLineNoiseIndices ?? []) &&
+    sameIndices(left.noiseSelection ?? [], right.noiseSelection ?? []) &&
     sameIndices(left.selection, right.selection) &&
     sameIndices(left.eventSelection, right.eventSelection),
   );
@@ -206,6 +226,113 @@ function remapLineIndex(source: Chart, target: Chart, sourceIndex: number): numb
       (candidate.notes === sourceLine.notes && candidate.eventLayers === sourceLine.eventLayers),
   );
   return targetIndex >= 0 ? targetIndex : null;
+}
+
+/** Find a corresponding noise area by reference, stable id, or parallel replacement index. */
+function remapBlockAreaIndex(source: Chart, target: Chart, sourceIndex: number): number | null {
+  const sourceAreas = source.blockAreaList ?? [];
+  const sourceArea = sourceAreas[sourceIndex];
+  if (!sourceArea) {
+    return null;
+  }
+  const targetAreas = target.blockAreaList ?? [];
+  const byRef = targetAreas.indexOf(sourceArea);
+  if (byRef >= 0) {
+    return byRef;
+  }
+  if (sourceArea.id !== undefined) {
+    const byId = targetAreas.findIndex((candidate) => candidate?.id === sourceArea.id);
+    return byId >= 0 ? byId : null;
+  }
+  const sourceSet = new Set(sourceAreas);
+  return sourceAreas.length === targetAreas.length &&
+    targetAreas[sourceIndex] &&
+    !sourceSet.has(targetAreas[sourceIndex])
+    ? sourceIndex
+    : null;
+}
+
+/** True when two active intervals share the exact same `(startTime, endTime)` beat span. */
+function sameIntervalSpan(
+  left: { startTime?: readonly number[]; endTime?: readonly number[] } | undefined,
+  right: { startTime?: readonly number[]; endTime?: readonly number[] } | undefined,
+): boolean {
+  return Boolean(
+    left &&
+    right &&
+    isDenseBeat(left.startTime) &&
+    isDenseBeat(right.startTime) &&
+    isDenseBeat(left.endTime) &&
+    isDenseBeat(right.endTime) &&
+    compareBeats(left.startTime, right.startTime) === 0 &&
+    compareBeats(left.endTime, right.endTime) === 0,
+  );
+}
+
+/**
+ * Remap one group of noise active-interval indices from `sourceIntervals` to `targetIntervals`.
+ *
+ * Reserves exact object-reference matches first so deleted earlier intervals with
+ * identical `(startTime, endTime)` spans cannot steal a surviving interval's slot,
+ * then resolves remaining entries by exact beat span (preferring the same index)
+ * and finally by parallel replacement index.
+ */
+function remapActiveIntervalIndices(
+  sourceIntervals: readonly { startTime?: readonly number[]; endTime?: readonly number[] }[],
+  targetIntervals: readonly { startTime?: readonly number[]; endTime?: readonly number[] }[],
+  sourceIndices: readonly number[],
+): number[] {
+  const usedTargetIndices = new Set<number>();
+  const resolved = new Map<number, number>();
+  const sortedIndices = [...new Set(sourceIndices)].sort((left, right) => left - right);
+  for (const sourceIndex of sortedIndices) {
+    const sourceItem = sourceIntervals[sourceIndex];
+    if (!sourceItem) {
+      continue;
+    }
+    const byRef = targetIntervals.indexOf(sourceItem);
+    if (byRef >= 0 && !usedTargetIndices.has(byRef)) {
+      usedTargetIndices.add(byRef);
+      resolved.set(sourceIndex, byRef);
+    }
+  }
+  const sourceSet = new Set(sourceIntervals);
+  for (const sourceIndex of sortedIndices) {
+    if (resolved.has(sourceIndex)) {
+      continue;
+    }
+    const sourceItem = sourceIntervals[sourceIndex];
+    if (!sourceItem) {
+      continue;
+    }
+    if (
+      sameIntervalSpan(sourceItem, targetIntervals[sourceIndex]) &&
+      !usedTargetIndices.has(sourceIndex)
+    ) {
+      usedTargetIndices.add(sourceIndex);
+      resolved.set(sourceIndex, sourceIndex);
+      continue;
+    }
+    const bySpan = targetIntervals.findIndex(
+      (candidate, index) =>
+        !usedTargetIndices.has(index) && sameIntervalSpan(sourceItem, candidate),
+    );
+    if (bySpan >= 0) {
+      usedTargetIndices.add(bySpan);
+      resolved.set(sourceIndex, bySpan);
+      continue;
+    }
+    if (
+      sourceIntervals.length === targetIntervals.length &&
+      targetIntervals[sourceIndex] &&
+      !sourceSet.has(targetIntervals[sourceIndex]) &&
+      !usedTargetIndices.has(sourceIndex)
+    ) {
+      usedTargetIndices.add(sourceIndex);
+      resolved.set(sourceIndex, sourceIndex);
+    }
+  }
+  return [...resolved.values()].sort((left, right) => left - right);
 }
 
 /** Maps a selection snapshot onto another chart revision by id and position. */
@@ -320,6 +447,9 @@ export function remapSelection(
       const targetLineIndex = remapLineIndex(source, target, token.line);
       return targetLineIndex === null ? [] : [{ kind: "line", line: targetLineIndex }];
     }
+    if (token.kind !== "range") {
+      return [{ ...token }];
+    }
     const start = Math.min(token.start, token.end);
     const end = Math.max(token.start, token.end);
     const step = Math.max(1, Math.floor(token.step));
@@ -332,7 +462,64 @@ export function remapSelection(
     }
     return tokensFromLines(mapped);
   });
-  return {
+  const multiLineNoiseIndices: number[] = [];
+  const seenNoiseAreas = new Set<number>();
+  for (const sourceAreaIndex of state.multiLineNoiseIndices ?? []) {
+    const targetAreaIndex = remapBlockAreaIndex(source, target, sourceAreaIndex);
+    if (targetAreaIndex !== null && !seenNoiseAreas.has(targetAreaIndex)) {
+      seenNoiseAreas.add(targetAreaIndex);
+      multiLineNoiseIndices.push(targetAreaIndex);
+    }
+  }
+  const noiseSelectionSet = new Set<string>();
+  const activeIntervalsByArea = new Map<
+    number,
+    { sourceAreaIndex: number; targetAreaIndex: number; indices: number[] }
+  >();
+  for (const key of state.noiseSelection ?? []) {
+    const parsed = parseNoiseSelectionKey(key);
+    if (!parsed) {
+      continue;
+    }
+    const targetAreaIndex = remapBlockAreaIndex(source, target, parsed.areaIndex);
+    if (targetAreaIndex === null) {
+      continue;
+    }
+    const sourceArea = source.blockAreaList?.[parsed.areaIndex];
+    const targetArea = target.blockAreaList?.[targetAreaIndex];
+    if (!sourceArea || !targetArea) {
+      continue;
+    }
+    if (parsed.kind === "active") {
+      let group = activeIntervalsByArea.get(parsed.areaIndex);
+      if (!group) {
+        group = { sourceAreaIndex: parsed.areaIndex, targetAreaIndex, indices: [] };
+        activeIntervalsByArea.set(parsed.areaIndex, group);
+      }
+      group.indices.push(parsed.intervalIndex);
+      continue;
+    }
+    for (const eventIndex of remapIndices(
+      sourceArea[parsed.track] ?? [],
+      targetArea[parsed.track] ?? [],
+      [parsed.eventIndex],
+    )) {
+      noiseSelectionSet.add(noiseTrackEventKey(targetAreaIndex, parsed.track, eventIndex));
+    }
+  }
+  for (const group of activeIntervalsByArea.values()) {
+    const sourceIntervals = source.blockAreaList?.[group.sourceAreaIndex]?.activeIntervals ?? [];
+    const targetIntervals = target.blockAreaList?.[group.targetAreaIndex]?.activeIntervals ?? [];
+    for (const targetIntervalIndex of remapActiveIntervalIndices(
+      sourceIntervals,
+      targetIntervals,
+      group.indices,
+    )) {
+      noiseSelectionSet.add(noiseActiveIntervalKey(group.targetAreaIndex, targetIntervalIndex));
+    }
+  }
+  const noiseSelection = [...noiseSelectionSet].sort();
+  const next: SelectionState = {
     ...state,
     lineIndex,
     selection,
@@ -342,6 +529,17 @@ export function remapSelection(
     multiLineIndices,
     multiLineTokens,
   };
+  if (multiLineNoiseIndices.length > 0) {
+    next.multiLineNoiseIndices = multiLineNoiseIndices;
+  } else {
+    delete next.multiLineNoiseIndices;
+  }
+  if (noiseSelection.length > 0) {
+    next.noiseSelection = noiseSelection;
+  } else {
+    delete next.noiseSelection;
+  }
+  return next;
 }
 
 /** Applies a snapshot back onto a session, dropping indices the chart lost. */
@@ -396,12 +594,33 @@ export function restoreSelection(session: EditorSession, state: SelectionState):
       .filter(([, keys]) => keys.size),
   );
   session.multiLineEnabled = state.multiLineEnabled ?? false;
-  session.multiLineMode = state.multiLineMode === "events" ? "events" : "notes";
+  session.multiLineMode = normalizeMultiLineMode(state.multiLineMode);
   session.multiLineMerge = state.multiLineMerge ?? true;
   session.multiLineTokens = [
     ...(state.multiLineTokens ?? tokensFromLines(state.multiLineIndices ?? [])),
   ];
   session.multiLineIndices = [...(state.multiLineIndices ?? [])];
+  session.multiLineNoiseIndices = [...(state.multiLineNoiseIndices ?? [])];
+  const areas = session.chart.blockAreaList ?? [];
+  session.noiseSelection = new Set(
+    (state.noiseSelection ?? []).filter((key) => {
+      const parsed = parseNoiseSelectionKey(key);
+      if (!parsed) {
+        return false;
+      }
+      const area = areas[parsed.areaIndex];
+      if (!area) {
+        return false;
+      }
+      if (parsed.kind === "active") {
+        return Boolean(area.activeIntervals?.[parsed.intervalIndex]);
+      }
+      return Boolean(area[parsed.track]?.[parsed.eventIndex]);
+    }),
+  );
   session.normalizeMultiLine();
-  session.multiLineEnabled = session.multiLineIndices.length > 1;
+  session.multiLineEnabled =
+    session.multiLineMode === "noise"
+      ? Boolean(state.multiLineEnabled)
+      : session.multiLineIndices.length > 1;
 }

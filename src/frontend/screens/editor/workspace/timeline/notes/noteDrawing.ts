@@ -20,6 +20,7 @@ import { notePaintLayer } from "../../../canvas/noteSpriteGroups.ts";
 import { canvasFont } from "../../../canvas/text.ts";
 import { TimelineLabelCuller } from "../drawing/labelCulling.ts";
 import { multiLineLineOpacity } from "../multiLine/multiLinePresentation.ts";
+import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
 import {
   checkedNote,
   checkedNotes,
@@ -778,7 +779,7 @@ export function drawPlayhead(this: TimelinePlayheadDrawingReceiver, playBeat: nu
     const { context, width, height } = prepareCanvas(canvas);
     const multiplePanels =
       session.multiLineActive &&
-      session.multiLineMode === area &&
+      multiLineTimelineArea(session.multiLineMode) === area &&
       this.viewport.panelCount(area) > 1;
     const playheadBatch = area === "notes" ? this.notesPlayheadBatch : this.eventsPlayheadBatch;
     playheadBatch.begin(width, height);

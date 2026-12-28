@@ -20,6 +20,7 @@ import { clipboardBeat } from "../../timeline/interaction/clipboardTarget.ts";
 import { t } from "../../../../../../i18n/index.ts";
 import { hasOpenModal } from "../../../../../../design/components/modal/Modal.tsx";
 import { values } from "../../../../../../core/state/values.ts";
+import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
 import { systemClipboard } from "../../../../../platform/systemClipboard.ts";
 import { notifyClipboardAction } from "../../../../../platform/clipboardPermission.ts";
 import type { PreviewRuntime } from "./PreviewProvider.tsx";
@@ -275,7 +276,7 @@ export function createTimelineRuntime(options: {
     bindMultiLineScroll(
       options.ui.multiLineScroll,
       timeline,
-      () => (getSession().multiLineMode === "events" ? "events" : "notes"),
+      () => multiLineTimelineArea(getSession().multiLineMode),
       options.invalidate,
     ),
   );

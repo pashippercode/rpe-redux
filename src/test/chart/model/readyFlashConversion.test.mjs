@@ -1,9 +1,10 @@
 /**
  * Verifies ready-flash resolution, beat/second conversions, runtime sampling,
- * track merging/clipping, and display formatting.
+ * track merging/clipping, display formatting, and interval edit normalization.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createChart } from "../../../core/global/chart/chart.ts";
 import { isChartObjectId } from "../../../core/global/chart/identity.ts";
 import {
   isBlockAreaInverted,
@@ -33,6 +34,13 @@ import {
   resolveReadyFlashSeconds,
 } from "../../../core/global/chart/noise/readyFlash.ts";
 import { TempoMap } from "../../../core/global/chart/timing/tempo.ts";
+import {
+  addActiveInterval,
+  duplicateActiveInterval,
+  repeatActiveInterval,
+  updateActiveInterval,
+} from "../../../core/edit/noise/blockAreaIntervalEdits.ts";
+import { EditorSession } from "../../../core/edit/session/session.ts";
 
 /** Build a track event tuple with optional easing overrides. */
 function makeTrackEvent(startTime, endTime, start, end, extra = {}) {
@@ -315,4 +323,55 @@ test("defaultNoiseTrackValue, mergeBlockAreaTrackEvents, formatNoiseAreaLabel, a
   assert.equal(noiseAreaSwatchHex({ r: 16, g: 32, b: 255 }), "#1020FF");
   assert.equal(noiseAreaSwatchHex(undefined), DEFAULT_NOISE_PREVIEW_COLOR_HEX);
   assert.equal(noiseAreaSwatchHex("bad-color", "#00ffaa"), "#00FFAA");
+});
+
+test("blockAreaIntervalEdits normalizes numeric readyFlash across add, duplicate, repeat, and update", () => {
+  const chart = createChart();
+  chart.blockAreaList = [
+    createDefaultBlockArea({ appearTime: [0, 0, 1], disappearTime: [32, 0, 1] }),
+  ];
+  const session = new EditorSession(chart);
+
+  const added = addActiveInterval(session, 0, {
+    startTime: [0, 0, 1],
+    endTime: [2, 0, 1],
+    readyFlash: 0.1234567,
+  });
+  assert.equal(added.ok, true);
+  assert.equal(added.area.activeIntervals[0].readyFlash, 0.123457);
+
+  const addedTiny = addActiveInterval(session, 0, {
+    startTime: [2, 0, 1],
+    endTime: [4, 0, 1],
+    readyFlash: 1e-7,
+  });
+  assert.equal(addedTiny.ok, true);
+  assert.equal(addedTiny.area.activeIntervals[1].readyFlash, 1e-7);
+
+  const addedNegZero = addActiveInterval(session, 0, {
+    startTime: [4, 0, 1],
+    endTime: [6, 0, 1],
+    readyFlash: -0,
+  });
+  assert.equal(addedNegZero.ok, true);
+  assert.equal(Object.is(addedNegZero.area.activeIntervals[2].readyFlash, 0), true);
+
+  // Simulate an external unnormalized numeric readyFlash on disk before duplicating.
+  session.chart.blockAreaList[0].activeIntervals[0].readyFlash = 0.00046875;
+  const dup = duplicateActiveInterval(session, 0, 0);
+  assert.equal(dup.ok, true);
+  assert.equal(dup.area.activeIntervals[1].readyFlash, 0.000469);
+
+  const repeated = repeatActiveInterval(session, 0, {
+    base: { startTime: [8, 0, 1], endTime: [9, 0, 1], readyFlash: 0.9876546 },
+    count: 2,
+    stepBeats: 2,
+  });
+  assert.equal(repeated.ok, true);
+  assert.equal(repeated.area.activeIntervals.at(-2).readyFlash, 0.987655);
+  assert.equal(repeated.area.activeIntervals.at(-1).readyFlash, 0.987655);
+
+  const updated = updateActiveInterval(session, 0, 0, { readyFlash: 0.00046875 });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.area.activeIntervals[0].readyFlash, 0.000469);
 });

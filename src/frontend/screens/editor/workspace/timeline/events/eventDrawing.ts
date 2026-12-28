@@ -55,6 +55,7 @@ import {
 import { drawTrajectory } from "./eventOverlayDrawing.ts";
 import { drawEventText } from "./eventTextDrawing.ts";
 import { projectClipboardGhost } from "../clipboardGhost.ts";
+import { drawNoiseTimeline } from "./noiseMultiLineDrawing.ts";
 type EventBarRectangle = Pick<TimelineEventRect, "x" | "y" | "width" | "height">;
 
 interface EventCurveEntry {
@@ -483,6 +484,12 @@ function drawSelectedEventValues(
 /** Draw the event field for the current mode: grid, bars, curves, labels, and gestures. */
 export function drawEvents(this: TimelineEventDrawingReceiver, playBeat: number): void {
   this.gestures.beginEventRectFrame();
+  const noiseMode = this.getSession().noiseMode;
+  if (noiseMode === "single" || noiseMode === "multi") {
+    drawNoiseTimeline.call(this, playBeat);
+    this.gestures.finishEventRectFrame();
+    return;
+  }
   const palette = this.cache.palette() ?? readCanvasPalette();
   const hidden = this.getPreviewSession?.() ? undefined : this.hiddenEvents;
   const hookedTint = palette.eventHookedFill
@@ -1045,7 +1052,7 @@ export function drawMultiLineEvents(
         if (highlightSelection) {
           scratch.selectedRectangles.push(projected);
         }
-        if (selected && type !== "paintEvents") {
+        if (selected && type !== "paintEvents" && type !== NOISE_ACTIVE_EVENTS) {
           scratch.selectedValues.push({
             start: event.start,
             end: event.end,
@@ -1123,7 +1130,7 @@ export function drawMultiLineEvents(
               : channelWidth >= valueThreshold
                 ? Math.min(baseValueFontSize, 8)
                 : 0;
-      if (type !== "paintEvents" && valueFontSize > 0) {
+      if (type !== "paintEvents" && type !== NOISE_ACTIVE_EVENTS && valueFontSize > 0) {
         const valueGroups = labelGroupsFromEntries(
           visibleEntries,
           ranges,

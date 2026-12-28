@@ -1,9 +1,11 @@
 /**
  * Shared pointer-marquee lifecycle for the judge-line selector and multi-line
- * line list.
+ * line list, supporting strictly separated judge-line (`data-line-index`) and
+ * noise-area (`data-noise-index`) row hit testing.
  *
  * The controller converts pointer positions into list content coordinates,
- * hit-tests row elements, owns the animation-frame auto-scroll loop, and
+ * hit-tests row elements for each channel independently (never encoding noise
+ * indices as negative numbers), owns the animation-frame auto-scroll loop, and
  * suppresses the click synthesized after release. Preview rules and committed
  * selection updates stay with each surface; the React binding exposes the
  * painted snapshot and controller operations to a component.
@@ -26,11 +28,21 @@ const MARQUEE_SCROLL_STEP = 14;
 const MARQUEE_DRAG_THRESHOLD = 4;
 const MARQUEE_CLICK_SUPPRESS_MS = 80;
 
+type MarqueeOrigin = "line" | "noise" | "blank";
+
+/** Context passed to preview commit handlers on release. */
+export interface ListMarqueeCommitContext {
+  /** True when the same drag touched both judge-line and noise-area rows. */
+  readonly crossKind: boolean;
+}
+
 /** Painted marquee rectangle and preview sets for the current drag. */
 export interface ListMarqueeSnapshot {
   readonly rect: MarqueeBox | null;
   readonly preview: ReadonlySet<number> | null;
   readonly touched: ReadonlySet<number> | null;
+  readonly noisePreview: ReadonlySet<number> | null;
+  readonly noiseTouched: ReadonlySet<number> | null;
 }
 
 /** Pointer-down fields consumed by the shared marquee controller. */
@@ -47,29 +59,53 @@ export interface ListMarqueePointerStart {
 
 /** Selection callbacks that stay owned by each list surface. */
 export interface ListMarqueeHandlers {
-  /** Publish the drag's final preview once on release, or drop it on cancel. */
-  readonly onPreview: (preview: MarqueePreview, modifiers: ListSelectionModifiers) => void;
-  /** Apply the ordinary click for a press released without crossing the drag threshold. */
+  /** Publish the drag's final judge-line preview once on release. */
+  readonly onPreview: (
+    preview: MarqueePreview,
+    modifiers: ListSelectionModifiers,
+    context?: ListMarqueeCommitContext,
+  ) => void;
+  /** Apply the ordinary judge-line click for a press released without crossing the drag threshold. */
   readonly onClick: (index: number, modifiers: ListSelectionModifiers) => void;
+  /** Baseline noise-area selection used when a blank or cross-kind drag touches noise rows. */
+  readonly committedNoise?: ReadonlySet<number>;
+  /** Publish the drag's final noise-area preview once on release. */
+  readonly onNoisePreview?: (
+    preview: MarqueePreview,
+    modifiers: ListSelectionModifiers,
+    context?: ListMarqueeCommitContext,
+  ) => void;
+  /** Apply the ordinary noise-area click for a press released without crossing the drag threshold. */
+  readonly onNoiseClick?: (index: number, modifiers: ListSelectionModifiers) => void;
 }
 
 /** Source of the list geometry and row elements for one live marquee. */
 export interface ListMarqueeControllerOptions {
   /** Current scrolling list element, or null while the surface is unmounted. */
   readonly container: () => HTMLDivElement | null;
-  /** Row elements addressed by `data-line-index`, in any iteration order. */
+  /** Judge-line row elements addressed by `data-line-index`, in any iteration order. */
   readonly rows: () => Iterable<HTMLElement>;
+  /** Optional noise-area row elements addressed by `data-noise-index`, in any iteration order. */
+  readonly noiseRows?: () => Iterable<HTMLElement>;
   /** Receives every painted snapshot, including the cleared snapshot after stop. */
   readonly onChange: (snapshot: ListMarqueeSnapshot) => void;
 }
 
 /** Imperative lifecycle bound to one scrolling list. */
 export interface ListMarqueeController {
-  /** Start a left-button drag from `committed`; returns false for other buttons. */
+  /** Start a left-button drag from a judge-line row (`index >= 0`) or blank space (`index < 0`). */
   begin(
     event: ListMarqueePointerStart,
     index: number,
     committed: ReadonlySet<number>,
+    handlers: ListMarqueeHandlers,
+  ): boolean;
+  /** Start a left-button drag from a noise-area row (`noiseIndex >= 0`). */
+  beginNoise(
+    event: ListMarqueePointerStart,
+    noiseIndex: number,
+    committedNoise: ReadonlySet<number>,
+    committedLines: ReadonlySet<number>,
     handlers: ListMarqueeHandlers,
   ): boolean;
   /** Cancel frame work, release listeners, and clear the painted snapshot. */
@@ -84,61 +120,80 @@ const IDLE_SNAPSHOT: ListMarqueeSnapshot = Object.freeze({
   rect: null,
   preview: null,
   touched: null,
+  noisePreview: null,
+  noiseTouched: null,
 });
+
+/** Collect indices of row elements whose boxes intersect the marquee rectangle. */
+function hitRowsInMarquee(
+  list: HTMLDivElement,
+  elements: Iterable<HTMLElement>,
+  datasetKey: "lineIndex" | "noiseIndex",
+  from: MarqueePoint,
+  to: MarqueePoint,
+): number[] {
+  const listRect = list.getBoundingClientRect();
+  // The rectangle is absolutely positioned in the list's padding box, so row
+  // hit testing starts from the same origin rather than the border box.
+  const originX = listRect.left + list.clientLeft;
+  const originY = listRect.top + list.clientTop;
+  const left = Math.min(from.x, to.x);
+  const right = Math.max(from.x, to.x);
+  const top = Math.min(from.y, to.y);
+  const bottom = Math.max(from.y, to.y);
+  const hits: { index: number; top: number }[] = [];
+  for (const row of elements) {
+    const raw = row.dataset[datasetKey];
+    if (raw === undefined) {
+      continue;
+    }
+    const index = Number(raw);
+    const rect = row.getBoundingClientRect();
+    const rowLeft = rect.left - originX;
+    const rowTop = rect.top - originY + list.scrollTop;
+    const rowRight = rowLeft + rect.width;
+    const rowBottom = rowTop + rect.height;
+    if (
+      Number.isInteger(index) &&
+      index >= 0 &&
+      rowRight >= left &&
+      rowLeft <= right &&
+      rowBottom >= top &&
+      rowTop <= bottom
+    ) {
+      hits.push({ index, top: rowTop });
+    }
+  }
+  return hits.sort((leftRow, rightRow) => leftRow.top - rightRow.top).map((row) => row.index);
+}
 
 /**
  * Create one marquee lifecycle over a scrolling list.
  *
- * `begin` snapshots the pressed set, tracks only its pointer id, and schedules
- * at most one layout frame. Edge scrolling advances in fixed steps on frames
- * while the pointer stays in an edge band; release performs one final
- * non-scrolling update before committing a drag or invoking the ordinary click
- * for a sub-threshold press.
+ * `begin` / `beginNoise` snapshot the pressed set(s), track only the starting
+ * pointer id, and schedule at most one layout frame. Edge scrolling advances in
+ * fixed steps on frames while the pointer stays in an edge band; release
+ * performs one final non-scrolling update before committing each engaged channel
+ * independently or invoking the ordinary click for a sub-threshold press.
  */
 export function createListMarqueeController({
   container,
   rows,
+  noiseRows,
   onChange,
 }: ListMarqueeControllerOptions): ListMarqueeController {
   let cleanup: (() => void) | null = null;
   let active = false;
+  let origin: MarqueeOrigin = "blank";
   let pointer = { x: 0, y: 0 };
   let startContent: MarqueePoint = { x: 0, y: 0 };
-  let drag: MarqueeDrag | null = null;
+  let lineDrag: MarqueeDrag | null = null;
+  let noiseDrag: MarqueeDrag | null = null;
+  let lastTouchedLines: number[] = [];
+  let lastTouchedNoise: number[] = [];
   let frame: number | null = null;
   let moved = false;
   let suppressClick = false;
-
-  const rowsInMarquee = (list: HTMLDivElement, from: MarqueePoint, to: MarqueePoint): number[] => {
-    const listRect = list.getBoundingClientRect();
-    // The rectangle is absolutely positioned in the list's padding box, so row
-    // hit testing starts from the same origin rather than the border box.
-    const originX = listRect.left + list.clientLeft;
-    const originY = listRect.top + list.clientTop;
-    const left = Math.min(from.x, to.x);
-    const right = Math.max(from.x, to.x);
-    const top = Math.min(from.y, to.y);
-    const bottom = Math.max(from.y, to.y);
-    const hits: { index: number; top: number }[] = [];
-    for (const row of rows()) {
-      const index = Number(row.dataset.lineIndex);
-      const rect = row.getBoundingClientRect();
-      const rowLeft = rect.left - originX;
-      const rowTop = rect.top - originY + list.scrollTop;
-      const rowRight = rowLeft + rect.width;
-      const rowBottom = rowTop + rect.height;
-      if (
-        Number.isInteger(index) &&
-        rowRight >= left &&
-        rowLeft <= right &&
-        rowBottom >= top &&
-        rowTop <= bottom
-      ) {
-        hits.push({ index, top: rowTop });
-      }
-    }
-    return hits.sort((leftRow, rightRow) => leftRow.top - rightRow.top).map((row) => row.index);
-  };
 
   /**
    * Paint the marquee at the pointer's current content position.
@@ -149,8 +204,7 @@ export function createListMarqueeController({
    */
   const update = (allowScroll: boolean): boolean => {
     const list = container();
-    const currentDrag = drag;
-    if (!list || !currentDrag || !active) {
+    if (!list || (!lineDrag && !noiseDrag) || !active) {
       return false;
     }
     const rect = list.getBoundingClientRect();
@@ -171,15 +225,26 @@ export function createListMarqueeController({
     const contentY = listContentY(pointer.y, rect.top, list.clientTop, list.scrollTop);
     const contentX = listContentX(pointer.x, rect.left, list.clientLeft);
     const start = startContent;
-    const touchedRows = rowsInMarquee(list, start, {
-      x: contentX,
-      y: contentY,
-    });
-    const preview = currentDrag.update(touchedRows, contentY >= start.y);
+    const end = { x: contentX, y: contentY };
+    const forward = contentY >= start.y;
+
+    const touchedLines = lineDrag ? hitRowsInMarquee(list, rows(), "lineIndex", start, end) : [];
+    const touchedNoise =
+      noiseDrag && noiseRows ? hitRowsInMarquee(list, noiseRows(), "noiseIndex", start, end) : [];
+    lastTouchedLines = touchedLines;
+    lastTouchedNoise = touchedNoise;
+
+    const lineActive = Boolean(lineDrag && (origin === "line" || touchedLines.length > 0));
+    const noiseActive = Boolean(noiseDrag && (origin === "noise" || touchedNoise.length > 0));
+    const linePreview = lineActive && lineDrag ? lineDrag.update(touchedLines, forward) : null;
+    const noisePreview = noiseActive && noiseDrag ? noiseDrag.update(touchedNoise, forward) : null;
+
     onChange({
-      rect: marqueeBox(start, { x: contentX, y: contentY }),
-      preview: new Set(preview.selection),
-      touched: new Set(touchedRows),
+      rect: marqueeBox(start, end),
+      preview: linePreview ? new Set(linePreview.selection) : null,
+      touched: lineActive ? new Set(touchedLines) : null,
+      noisePreview: noisePreview ? new Set(noisePreview.selection) : null,
+      noiseTouched: noiseActive ? new Set(touchedNoise) : null,
     });
     return scrolling;
   };
@@ -210,17 +275,23 @@ export function createListMarqueeController({
     }
     cleanup?.();
     cleanup = null;
-    drag?.cancel();
-    drag = null;
+    lineDrag?.cancel();
+    lineDrag = null;
+    noiseDrag?.cancel();
+    noiseDrag = null;
+    lastTouchedLines = [];
+    lastTouchedNoise = [];
     active = false;
     onChange(IDLE_SNAPSHOT);
   };
 
-  /** Start a left-button drag and bind its pointer listeners until release or cancel. */
-  const begin = (
+  /** Start a left-button drag from a judge-line row, noise row, or blank space. */
+  const startGesture = (
     event: ListMarqueePointerStart,
-    index: number,
-    committed: ReadonlySet<number>,
+    nextOrigin: MarqueeOrigin,
+    pressedIndex: number,
+    committedLines: ReadonlySet<number>,
+    committedNoise: ReadonlySet<number> | undefined,
     handlers: ListMarqueeHandlers,
   ): boolean => {
     if (event.button !== 0) {
@@ -238,16 +309,39 @@ export function createListMarqueeController({
       metaKey: event.metaKey,
       shiftKey: event.shiftKey,
     };
-    const currentDrag = createMarqueeDrag(
-      committed,
-      index,
+    const commitContext = { crossKind: false };
+    const lineAnchor = nextOrigin === "line" ? pressedIndex : -1;
+    const noiseAnchor = nextOrigin === "noise" ? pressedIndex : -1;
+
+    const currentLineDrag = createMarqueeDrag(
+      committedLines,
+      lineAnchor,
       (preview) => {
-        handlers.onPreview(preview, modifiers);
+        handlers.onPreview(preview, modifiers, { crossKind: commitContext.crossKind });
       },
       modifiers,
+      { keepNonEmpty: true },
     );
+
+    const hasNoiseChannel = Boolean(noiseRows && handlers.onNoisePreview);
+    const currentNoiseDrag = hasNoiseChannel
+      ? createMarqueeDrag(
+          committedNoise ?? new Set<number>(),
+          noiseAnchor,
+          (preview) => {
+            handlers.onNoisePreview?.(preview, modifiers, { crossKind: commitContext.crossKind });
+          },
+          modifiers,
+          { keepNonEmpty: false },
+        )
+      : null;
+
     active = true;
-    drag = currentDrag;
+    origin = nextOrigin;
+    lineDrag = currentLineDrag;
+    noiseDrag = currentNoiseDrag;
+    lastTouchedLines = nextOrigin === "line" ? [pressedIndex] : [];
+    lastTouchedNoise = nextOrigin === "noise" ? [pressedIndex] : [];
     moved = false;
     const start = {
       x: listContentX(event.clientX, rect.left, list.clientLeft),
@@ -258,8 +352,13 @@ export function createListMarqueeController({
     suppressClick = true;
     onChange({
       rect: marqueeBox(start, start),
-      preview: new Set(currentDrag.preview().selection),
-      touched: new Set([index]),
+      preview: nextOrigin === "line" ? new Set(currentLineDrag.preview().selection) : null,
+      touched: nextOrigin === "line" ? new Set([pressedIndex]) : null,
+      noisePreview:
+        nextOrigin === "noise" && currentNoiseDrag
+          ? new Set(currentNoiseDrag.preview().selection)
+          : null,
+      noiseTouched: nextOrigin === "noise" ? new Set([pressedIndex]) : null,
     });
 
     const pointerId = event.pointerId;
@@ -280,15 +379,37 @@ export function createListMarqueeController({
       if (finishEvent.pointerId !== pointerId) {
         return;
       }
-      const releasedDrag = drag;
-      if (releasedDrag) {
+      const releasedLineDrag = lineDrag;
+      const releasedNoiseDrag = noiseDrag;
+      if (releasedLineDrag || releasedNoiseDrag) {
         pointer = { x: finishEvent.clientX, y: finishEvent.clientY };
         if (moved) {
           update(false);
-          releasedDrag.finish();
+          const commitLines = Boolean(
+            releasedLineDrag && (origin === "line" || lastTouchedLines.length > 0),
+          );
+          const commitNoise = Boolean(
+            releasedNoiseDrag && (origin === "noise" || lastTouchedNoise.length > 0),
+          );
+          commitContext.crossKind = commitLines && commitNoise;
+          if (commitLines) {
+            releasedLineDrag?.finish();
+          } else {
+            releasedLineDrag?.cancel();
+          }
+          if (commitNoise) {
+            releasedNoiseDrag?.finish();
+          } else {
+            releasedNoiseDrag?.cancel();
+          }
         } else {
-          releasedDrag.cancel();
-          handlers.onClick(index, modifiers);
+          releasedLineDrag?.cancel();
+          releasedNoiseDrag?.cancel();
+          if (origin === "noise") {
+            handlers.onNoiseClick?.(pressedIndex, modifiers);
+          } else {
+            handlers.onClick(pressedIndex, modifiers);
+          }
         }
         suppressClick = true;
         window.setTimeout(() => {
@@ -316,6 +437,31 @@ export function createListMarqueeController({
     return true;
   };
 
+  /** Start a left-button drag from a judge-line row (`index >= 0`) or blank space (`index < 0`). */
+  const begin = (
+    event: ListMarqueePointerStart,
+    index: number,
+    committed: ReadonlySet<number>,
+    handlers: ListMarqueeHandlers,
+  ): boolean =>
+    startGesture(
+      event,
+      index >= 0 ? "line" : "blank",
+      index,
+      committed,
+      handlers.committedNoise,
+      handlers,
+    );
+
+  /** Start a left-button drag from a noise-area row (`noiseIndex >= 0`). */
+  const beginNoise = (
+    event: ListMarqueePointerStart,
+    noiseIndex: number,
+    committedNoise: ReadonlySet<number>,
+    committedLines: ReadonlySet<number>,
+    handlers: ListMarqueeHandlers,
+  ): boolean => startGesture(event, "noise", noiseIndex, committedLines, committedNoise, handlers);
+
   const isClickSuppressed = () => suppressClick;
   const consumeSuppressedClick = () => {
     if (!suppressClick) {
@@ -325,25 +471,31 @@ export function createListMarqueeController({
     return true;
   };
 
-  return { begin, stop, isClickSuppressed, consumeSuppressedClick };
+  return { begin, beginNoise, stop, isClickSuppressed, consumeSuppressedClick };
 }
 
 /** Geometry refs supplied by a list surface to its shared marquee lifecycle. */
 export interface UseListMarqueeOptions {
   readonly containerRef: RefObject<HTMLDivElement | null>;
   readonly rowRefs: RefObject<Map<number, HTMLElement>>;
+  readonly noiseRowRefs?: RefObject<Map<number, HTMLElement>>;
 }
 
 /** Painted snapshot plus imperative marquee operations for one React list. */
 export interface ListMarquee extends ListMarqueeSnapshot, ListMarqueeController {}
 
-/** Bind the shared marquee lifecycle to a list element and its row-element map. */
-export function useListMarquee({ containerRef, rowRefs }: UseListMarqueeOptions): ListMarquee {
+/** Bind the shared marquee lifecycle to a list element and its row-element maps. */
+export function useListMarquee({
+  containerRef,
+  rowRefs,
+  noiseRowRefs,
+}: UseListMarqueeOptions): ListMarquee {
   const [snapshot, setSnapshot] = useState<ListMarqueeSnapshot>(IDLE_SNAPSHOT);
   const [controller] = useState(() =>
     createListMarqueeController({
       container: () => containerRef.current,
       rows: () => rowRefs.current.values(),
+      noiseRows: noiseRowRefs ? () => noiseRowRefs.current.values() : undefined,
       onChange: setSnapshot,
     }),
   );
@@ -357,7 +509,10 @@ export function useListMarquee({ containerRef, rowRefs }: UseListMarqueeOptions)
     rect: snapshot.rect,
     preview: snapshot.preview,
     touched: snapshot.touched,
+    noisePreview: snapshot.noisePreview,
+    noiseTouched: snapshot.noiseTouched,
     begin: controller.begin,
+    beginNoise: controller.beginNoise,
     stop: controller.stop,
     isClickSuppressed: controller.isClickSuppressed,
     consumeSuppressedClick: controller.consumeSuppressedClick,

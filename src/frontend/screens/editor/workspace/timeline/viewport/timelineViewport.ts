@@ -7,7 +7,10 @@
  */
 import type { TempoMap } from "../../../../../../core/global/chart/timing/tempo.ts";
 import { tempoForBpmFactor } from "../../../../../../core/global/chart/timing/tempo.ts";
-import type { EditorSession } from "../../../../../../core/edit/session/session.ts";
+import {
+  multiLineTimelineArea,
+  type EditorSession,
+} from "../../../../../../core/edit/session/session.ts";
 import type {
   TimelinePanelLayout,
   TimelineScale,
@@ -258,7 +261,9 @@ export class TimelineViewport {
   scaleForArea(area: TimelineArea): number {
     const session = this.getSession();
     const active =
-      area === "notes" ? session.notesMode !== "single" : session.eventsMode === "multi";
+      area === "notes"
+        ? session.notesMode !== "single"
+        : session.eventsMode === "multi" || session.isMultiLineNoise;
     return multiLineScale(this.scale, this.getMultiLineZoom(area), active);
   }
   /** Copy display settings into this viewport. */
@@ -337,13 +342,13 @@ export class TimelineViewport {
    */
   beatsPerPixel(): number {
     const session = this.getSession();
-    const area = session.multiLineActive ? session.multiLineMode : null;
+    const area = session.multiLineActive ? multiLineTimelineArea(session.multiLineMode) : null;
     const factors: readonly number[] = (() => {
       if (!session.multiLineActive) {
         return [1];
       }
       const targets = session.targetLineIndices;
-      const mode = session.multiLineMode;
+      const mode = multiLineTimelineArea(session.multiLineMode);
       const canvas = mode === "notes" ? this.notesCanvas : this.eventsCanvas;
       // Split multi-line mode paints only the panels inside the current viewport.
       // Off-screen lines share the same global grid, so the visible cadence is 1.
@@ -395,7 +400,7 @@ export class TimelineViewport {
   /** Height of the canvas that currently paints the active area. */
   viewHeight(): number {
     const session = this.getSession();
-    if (session.multiLineActive && session.multiLineMode === "events") {
+    if (session.multiLineActive && multiLineTimelineArea(session.multiLineMode) === "events") {
       return this.eventsCanvas.clientHeight;
     }
     // In the solo event layout the note canvas is `display:none`, so its
@@ -411,12 +416,25 @@ export class TimelineViewport {
   minimumScrollSeconds(): number {
     const session = this.getSession();
     const areas = session.multiLineActive
-      ? [session.multiLineMode]
+      ? [multiLineTimelineArea(session.multiLineMode)]
       : (["notes", "events"] as const);
     let minimum = -Infinity;
     for (const area of areas) {
       const canvas = area === "notes" ? this.notesCanvas : this.eventsCanvas;
       if (canvas.clientHeight <= 0 || canvas.clientWidth <= 0) {
+        continue;
+      }
+      // Noise multi-line shares the global BPM grid (factor = 1) and does not
+      // map panels through judge-line targets.
+      if (session.isMultiLineNoise) {
+        const beat = minimumTimelineBeatAtTop(
+          this.tempo,
+          canvas.clientHeight,
+          this.scaleForArea(area),
+          this.judgementOffset,
+          1,
+        );
+        minimum = Math.max(minimum, this.tempo.seconds(beat));
         continue;
       }
       let lines = session.multiLineActive ? session.targetLineIndices : [session.lineIndex];

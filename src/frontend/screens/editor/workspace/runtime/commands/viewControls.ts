@@ -14,7 +14,11 @@ import {
 } from "../../../../../../core/edit/state/publishedValues.ts";
 import type { Preview } from "../../preview/scene/preview.ts";
 import { createLateBound } from "../../../../../../core/utils/lateBound.ts";
-import type { EditorSession } from "../../../../../../core/edit/session/session.ts";
+import type {
+  EditorSession,
+  MultiLineMode,
+  MultiLineNoiseToken,
+} from "../../../../../../core/edit/session/session.ts";
 import { createEditorModeHistory, type EditorModeSnapshot } from "./modeHistory.ts";
 import { normalizeNoteTimelineCameraX } from "../../../../../../core/edit/timeline/timelineCoordinates.ts";
 
@@ -24,7 +28,7 @@ export type EditorRegionSnapshot = {
   showEvents: boolean;
   showPreview: boolean;
   multiLineActive: boolean;
-  multiLineMode: "notes" | "events";
+  multiLineMode: MultiLineMode;
   multiLineMerge: boolean;
 };
 
@@ -102,7 +106,10 @@ function readRegions(): EditorRegionSnapshot {
   const eventsEnabled = displayValues.showEvents.get();
   return {
     showNotes: !focused && notesEnabled && (!multiLineActive || multiLineMode === "notes"),
-    showEvents: !focused && eventsEnabled && (!multiLineActive || multiLineMode === "events"),
+    showEvents:
+      !focused &&
+      eventsEnabled &&
+      (!multiLineActive || multiLineMode === "events" || multiLineMode === "noise"),
     showPreview: focused || displayValues.previewEnabled.get(),
     multiLineActive,
     multiLineMode,
@@ -485,6 +492,53 @@ export function createEditorViewControls(
     showSingleTimeline("events");
   }
 
+  /**
+   * Focus a native noise area and reveal its 6-track timeline in the event field.
+   *
+   * Used by the toolbar line picker and direct `#i` jumps so selecting a noise
+   * area opens the event timeline even when preview-only or hidden events was on.
+   */
+  function openNoiseTimeline(
+    target: string | number,
+    options: { multiLine?: boolean } = {},
+  ): boolean {
+    const session = runtime.getSession();
+    if (!session.openNoiseTimeline(target, options)) {
+      return false;
+    }
+    cancelPreviewOnlyHold();
+    previewOnly.set(false);
+    displayValues.showEvents.set(true);
+    recordModeChange();
+    applyRegionVisibility();
+    runtime.persist();
+    return true;
+  }
+
+  /**
+   * Update the multi-line noise-area filter (`#2-4`, `1-3(1) #2-4()`).
+   *
+   * When `options.enable` is true, also reveals the event surface so the
+   * multi-area noise timeline becomes visible immediately.
+   */
+  function setMultiLineNoiseSelection(
+    indices: readonly number[],
+    options: { tokens?: readonly MultiLineNoiseToken[]; enable?: boolean } = {},
+  ): void {
+    const session = runtime.getSession();
+    session.setMultiLineNoiseIndices(indices, options);
+    if (options.enable === true) {
+      cancelPreviewOnlyHold();
+      previewOnly.set(false);
+      displayValues.showEvents.set(true);
+      recordModeChange();
+      applyRegionVisibility();
+      runtime.persist();
+    } else {
+      runtime.invalidate();
+    }
+  }
+
   /** Applies a `width:height` preview ratio and persists its two fields. */
   function setPreviewRatio(value: string): void {
     const [width, height] = value.split(":").map(Number);
@@ -513,6 +567,8 @@ export function createEditorViewControls(
     showSingleTimeline,
     showSingleNoteTimeline,
     showSingleEventTimeline,
+    openNoiseTimeline,
+    setMultiLineNoiseSelection,
     setPreviewRatio,
     dispose: stopNoteTimelineCameraAnimation,
   };
@@ -559,6 +615,12 @@ export const viewControls = Object.freeze({
     viewControlsBinding.value()?.showSingleTimeline(mode),
   showSingleNoteTimeline: (): void => viewControlsBinding.value()?.showSingleNoteTimeline(),
   showSingleEventTimeline: (): void => viewControlsBinding.value()?.showSingleEventTimeline(),
+  openNoiseTimeline: (target: string | number, options?: { multiLine?: boolean }): boolean =>
+    viewControlsBinding.value()?.openNoiseTimeline(target, options) ?? false,
+  setMultiLineNoiseSelection: (
+    indices: readonly number[],
+    options?: { tokens?: readonly MultiLineNoiseToken[]; enable?: boolean },
+  ): void => viewControlsBinding.value()?.setMultiLineNoiseSelection(indices, options),
   setPreviewRatio: (value: string): void => viewControlsBinding.value()?.setPreviewRatio(value),
 });
 

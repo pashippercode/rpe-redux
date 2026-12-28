@@ -162,6 +162,16 @@ function merge(before: Value, after: Value, current: Value, path: string): Merge
     ) {
       return { value: current, conflicts: [path] };
     }
+    if (
+      "appearTime" in before &&
+      "disappearTime" in before &&
+      ((!equal(before.appearTime, after.appearTime) &&
+        !equal(current.disappearTime, after.disappearTime)) ||
+        (!equal(before.disappearTime, after.disappearTime) &&
+          !equal(current.appearTime, after.appearTime)))
+    ) {
+      return { value: current, conflicts: [path] };
+    }
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       // Scoring counts are derived from notes and recalculated after merging.
       if (key === "numOfNotes" && /^\/judgeLineList\/[^/]+$/.test(path)) {

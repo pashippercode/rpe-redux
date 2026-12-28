@@ -17,6 +17,8 @@ import {
   parseChart,
   stripLegacyTrajectory,
 } from "../../../core/global/chart/chart.ts";
+import { remapSelection } from "../../../core/edit/session/selectionHistory.ts";
+import { noiseActiveIntervalKey, noiseTrackEventKey } from "../../../core/edit/session/session.ts";
 import { assertBlockAreaListStructure } from "../../../core/global/chart/chartValidation.ts";
 import {
   contentFingerprint,
@@ -600,4 +602,83 @@ test("projectChartForExport fills native event defaults on blockArea tracks with
   assert.equal(exportedArea.moveXEvents[0].transformEnd, 0.9);
   assert.equal(exportedArea.moveXEvents[0].transformStep, true);
   assert.equal(exportedArea.moveXEvents[0].customEventField, "keep");
+});
+
+test("remapSelection remaps multiLineNoiseIndices and noiseSelection after deleting area #0", () => {
+  const source = createChart();
+  source.blockAreaList = [
+    makeBlockArea({ Name: "Noise 0" }),
+    makeBlockArea({
+      Name: "Noise 1",
+      activeIntervals: [
+        { startTime: [0, 0, 1], endTime: [2, 0, 1], readyFlash: 0.5 },
+        { startTime: [2, 0, 1], endTime: [4, 0, 1], readyFlash: 0.5 },
+      ],
+      moveXEvents: [makeBlockEvent(0, 2, 0, 10), makeBlockEvent(2, 4, 10, 20)],
+    }),
+    makeBlockArea({ Name: "Noise 2" }),
+  ];
+  normalizeChartObjectIds(source);
+
+  // Clone area 1 with its second interval and second event promoted to index 0.
+  const survivingArea1 = structuredClone(source.blockAreaList[1]);
+  survivingArea1.activeIntervals = [survivingArea1.activeIntervals[1]];
+  survivingArea1.moveXEvents = [survivingArea1.moveXEvents[1]];
+  const target = {
+    ...source,
+    blockAreaList: [survivingArea1, source.blockAreaList[2]],
+  };
+
+  const remapped = remapSelection(source, target, {
+    lineIndex: 0,
+    eventLayer: 0,
+    focus: "events",
+    selection: [],
+    eventSelection: [],
+    multiLineSelection: [],
+    multiEventSelection: [],
+    multiLineEnabled: true,
+    multiLineMode: "noise",
+    multiLineMerge: true,
+    multiLineIndices: [],
+    multiLineNoiseIndices: [0, 1, 2, 1],
+    noiseSelection: [
+      noiseActiveIntervalKey(0, 0),
+      noiseTrackEventKey(0, "moveXEvents", 0),
+      noiseActiveIntervalKey(1, 0),
+      noiseActiveIntervalKey(1, 1),
+      noiseTrackEventKey(1, "moveXEvents", 1),
+      noiseTrackEventKey(2, "rotateEvents", 0),
+    ],
+  });
+
+  assert.deepEqual(remapped.multiLineNoiseIndices, [0, 1]);
+  assert.deepEqual(remapped.noiseSelection, [
+    noiseActiveIntervalKey(0, 0),
+    noiseTrackEventKey(0, "moveXEvents", 0),
+    noiseTrackEventKey(1, "rotateEvents", 0),
+  ]);
+
+  // Removing every selected area clears both fields without leaking stale entries.
+  const cleared = remapSelection(
+    source,
+    { ...source, blockAreaList: [source.blockAreaList[2]] },
+    {
+      lineIndex: 0,
+      eventLayer: 0,
+      focus: "events",
+      selection: [],
+      eventSelection: [],
+      multiLineSelection: [],
+      multiEventSelection: [],
+      multiLineEnabled: true,
+      multiLineMode: "noise",
+      multiLineMerge: true,
+      multiLineIndices: [],
+      multiLineNoiseIndices: [0],
+      noiseSelection: [noiseActiveIntervalKey(0, 0)],
+    },
+  );
+  assert.equal(Object.hasOwn(cleared, "multiLineNoiseIndices"), false);
+  assert.equal(Object.hasOwn(cleared, "noiseSelection"), false);
 });

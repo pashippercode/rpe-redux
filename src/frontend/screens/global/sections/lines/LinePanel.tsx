@@ -47,16 +47,15 @@ import { LineTypeSection } from "./LineTypeSection.tsx";
 import { LinePanelDetailHeader } from "./LinePanelDetailHeader.tsx";
 import { lineTreeKey } from "./lineTreeModel.ts";
 import type { GlobalView } from "../../globalView.ts";
-import { lineNoiseConflicts } from "../../../../../core/global/chart/noise/lineNoiseConflicts.ts";
 import { InspectorPage } from "../../../../chrome/inspectorPage/InspectorPage.tsx";
 import { createLineResets } from "./linePanelResets.tsx";
+import { noiseLineSettings } from "../../../../../core/global/chart/noise/noiseLine.ts";
 import {
-  noiseAreaForLine,
-  noiseLineSettings,
-  setNoiseLineMode,
-} from "../../../../../core/global/chart/noise/noiseLine.ts";
-import { requestConfirm } from "../../../../overlays/modals/prompts.ts";
-import { TempoMap } from "../../../../../core/global/chart/timing/tempo.ts";
+  blockAreaSelectionKey,
+  resolveBlockAreaIndex,
+} from "../../../../../core/edit/noise/blockAreaSelection.ts";
+import { changeLineNoiseMode, convertSelectedNoiseLine } from "./lineNoiseConversion.ts";
+import { NoiseAreaInspector } from "./NoiseAreaInspector.tsx";
 
 /** The two mutually exclusive faces of the line inspector. */
 export type LineInspectorView = "lines" | "properties";
@@ -89,10 +88,16 @@ export interface LinePanelViewProps extends LinePanelProps {
   selectedLineIds: ReadonlySet<string>;
   /** The folder selected in folder mode, or null while lines are selected. */
   selectedFolderGroup: number | null;
+  /** The selected top-level noise area key, or null while lines or folders are selected. */
+  selectedBlockAreaKey?: string | null;
   collapsedLineGroups: ReadonlySet<string>;
+  /** Whether the integrated noise-area folder is folded in the tree. */
+  noiseGroupFolded?: boolean;
   onToggleLineGroup(name: string): void;
+  onToggleNoiseGroup?(): void;
   onLineSelectionChange(ids: ReadonlySet<string>): void;
   onSelectFolder(group: number | null): void;
+  onSelectBlockArea?(areaKey: string): void;
   lineView: LineInspectorView;
   onLineViewChange(view: LineInspectorView): void;
   treeLayout: GlobalView;
@@ -137,10 +142,14 @@ export function LinePanelView({
   scrollTopRef,
   selectedLineIds,
   selectedFolderGroup,
+  selectedBlockAreaKey = null,
   collapsedLineGroups,
+  noiseGroupFolded = false,
   onToggleLineGroup,
+  onToggleNoiseGroup,
   onLineSelectionChange,
   onSelectFolder,
+  onSelectBlockArea,
   lineView,
   onLineViewChange,
   treeLayout,
@@ -195,18 +204,31 @@ export function LinePanelView({
   const multi = selectedLines.length > 1;
   const selectionKey = fallbackSelection.join("|");
   const singleIndex = selectedLines.length === 1 ? (fallbackSelection[0] ?? null) : null;
+  const blockAreas = chart.blockAreaList ?? [];
+  const selectedBlockAreaIndex =
+    selectedBlockAreaKey !== null ? resolveBlockAreaIndex(chart, selectedBlockAreaKey) : -1;
+  const selectedBlockArea =
+    selectedBlockAreaIndex >= 0 ? blockAreas[selectedBlockAreaIndex] : undefined;
+  const activeBlockAreaKey =
+    selectedBlockArea && selectedBlockAreaIndex >= 0
+      ? blockAreaSelectionKey(selectedBlockArea, selectedBlockAreaIndex)
+      : null;
   const detailTitle =
-    folderGroup !== null
-      ? t("editorPanels.linePanel.detailFolderTitle", { name: folderLabel })
-      : singleIndex !== null
-        ? t("editorPanels.linePanel.detailLineTitle", {
-            index: singleIndex,
-          })
-        : multi
-          ? t("editorPanels.linePanel.detailSelectionTitle", {
-              indices: fallbackSelection.join(", "),
+    selectedBlockArea && activeBlockAreaKey !== null
+      ? t("editorPanels.linePanel.detailNoiseTitle", {
+          index: selectedBlockAreaIndex,
+        })
+      : folderGroup !== null
+        ? t("editorPanels.linePanel.detailFolderTitle", { name: folderLabel })
+        : singleIndex !== null
+          ? t("editorPanels.linePanel.detailLineTitle", {
+              index: singleIndex,
             })
-          : t("editorPanels.linePanel.title");
+          : multi
+            ? t("editorPanels.linePanel.detailSelectionTitle", {
+                indices: fallbackSelection.join(", "),
+              })
+            : t("editorPanels.linePanel.title");
   const sharedPurpose = sharedValue(selectedLines.map(linePurposeTarget));
   const batchPurposeValue = sharedPurpose ?? batchPurpose;
 
@@ -280,63 +302,8 @@ export function LinePanelView({
   };
   const resets = createLineResets(onResetField, onSetTexture, selection);
   /** Switches a line between standard and noise rendering, confirming destructive clears. */
-  const changeNoiseMode = async (mode: "normal" | "inverted", checked: boolean) => {
-    const source = session.chart;
-    const index = session.lineIndex;
-    const line = source.judgeLineList?.[index];
-    if (!line) {
-      return;
-    }
-    let clear = false;
-    if (checked) {
-      const conflicts = lineNoiseConflicts(line);
-      const existing = noiseLineSettings(line);
-      const textureConflict = !existing && conflicts.textures > 0;
-      if (conflicts.notes || conflicts.alphaEvents || conflicts.speedEvents || textureConflict) {
-        const details = [
-          conflicts.notes || conflicts.alphaEvents || conflicts.speedEvents
-            ? t("editorPanels.linePanel.noiseConflictDescription", { ...conflicts })
-            : "",
-          textureConflict
-            ? t("editorPanels.linePanel.noiseConflictTexture", { textures: conflicts.textures })
-            : "",
-        ].filter(Boolean);
-        clear = await requestConfirm({
-          title: t("editorPanels.linePanel.noiseConflictTitle"),
-          description: details.join(" "),
-          label: t("editorPanels.linePanel.noiseClear"),
-          cancelLabel: t("editorPanels.linePanel.noiseCancel"),
-          destructive: true,
-        });
-        if (!clear) {
-          return;
-        }
-      }
-    }
-    if (session.chart !== source || session.lineIndex !== index) {
-      notify(t("editorPanels.linePanel.noiseChanged"), "warning");
-      return;
-    }
-    try {
-      const next = setNoiseLineMode(line, checked ? mode : "off", clear);
-      let exportSupported = true;
-      if (checked) {
-        try {
-          noiseAreaForLine(next, new TempoMap(source.BPMList), source);
-        } catch {
-          exportSupported = false;
-        }
-      }
-      const lines = [...(source.judgeLineList ?? [])];
-      lines[index] = next;
-      onCommit(t("editorPanels.linePanel.noiseChange"), { ...source, judgeLineList: lines }, index);
-      if (!exportSupported) {
-        notify(t("editorPanels.linePanel.noiseUnsupported"), "warning");
-      }
-    } catch {
-      notify(t("editorPanels.linePanel.noiseUnsupported"), "warning");
-    }
-  };
+  const changeNoiseMode = (mode: "normal" | "inverted", checked: boolean) =>
+    changeLineNoiseMode(session, mode, checked, onCommit, notify);
 
   /** Commit one bulk purpose immediately; a refused or cancelled edit keeps the old value. */
   const applyBatchPurpose = async (target: LinePurposeTarget) => {
@@ -344,6 +311,10 @@ export function LinePanelView({
       setBatchPurpose(target);
     }
   };
+
+  /** Converts the currently selected legacy `_reduxNoiseLine` into a top-level `blockAreaList` area. */
+  const convertCurrentNoiseLine = () =>
+    convertSelectedNoiseLine(session, notify, onSelectBlockArea);
 
   /**
    * Renders one high-level purpose for the line, followed by the options that
@@ -398,6 +369,7 @@ export function LinePanelView({
           resets={resets}
           commitField={commitField}
           onSetTexture={onSetTexture}
+          onConvertNoiseLine={convertCurrentNoiseLine}
         />
         {showAnchor && (
           <div className="line-panel-pair">
@@ -705,20 +677,38 @@ export function LinePanelView({
       showGroups={showGroups}
       selectedLineIds={selectedLineIds}
       folderGroup={folderGroup}
+      selectedBlockAreaKey={activeBlockAreaKey}
       collapsedGroups={collapsedLineGroups}
+      noiseGroupFolded={noiseGroupFolded}
       onToggleGroup={onToggleLineGroup}
+      onToggleNoiseGroup={onToggleNoiseGroup}
       scrollTopRef={scrollTopRef}
       treeLayout={treeLayout}
       onSelectionChange={onLineSelectionChange}
       onSelectLine={onSelectLine}
       onSelectFolder={onSelectFolder}
+      onSelectBlockArea={onSelectBlockArea}
       onOpenDetail={openDetail}
       onCommit={onCommit}
       onNotify={notify}
     />
   );
   const propertyFace =
-    folderGroup !== null ? (
+    selectedBlockArea && activeBlockAreaKey !== null ? (
+      <section
+        className="line-panel-properties"
+        aria-label={t("editorPanels.noiseArea.inspectorTitle")}
+        key={`noise-area:${activeBlockAreaKey}`}
+      >
+        <NoiseAreaInspector
+          session={session}
+          area={selectedBlockArea}
+          areaIndex={selectedBlockAreaIndex}
+          areaKey={activeBlockAreaKey}
+          notify={notify}
+        />
+      </section>
+    ) : folderGroup !== null ? (
       <section
         className="line-panel-properties"
         aria-label={t("editorPanels.linePanel.properties")}

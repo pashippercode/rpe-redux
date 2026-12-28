@@ -8,6 +8,7 @@
 import { createValue, type ValueCell } from "../../../../../core/state/values.ts";
 import type { ComponentType } from "react";
 import type { EventInspectorViewProps } from "./EventInspectorView.tsx";
+import type { NoiseEventInspectorViewProps } from "./NoiseEventInspectorView.tsx";
 import type { ShaderInspectorViewProps } from "./shader/ShaderInspectorView.tsx";
 
 export type EventInspectorSnapshot =
@@ -15,6 +16,11 @@ export type EventInspectorSnapshot =
       kind: "event";
       component: ComponentType<EventInspectorViewProps>;
       props: EventInspectorViewProps;
+    }
+  | {
+      kind: "noise";
+      component: ComponentType<NoiseEventInspectorViewProps>;
+      props: NoiseEventInspectorViewProps;
     }
   | {
       kind: "shader";

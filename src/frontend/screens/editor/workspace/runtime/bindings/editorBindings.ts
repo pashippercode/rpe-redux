@@ -29,12 +29,22 @@ import {
   editorLineInput,
   editorLineSelection,
   editorLineTokens,
+  editorMultiLineMode,
+  editorMultiLineNoiseIndices,
+  editorNoiseOptions,
+  editorNoiseTimelineActive,
   editorPreviewRatio,
   editorRealtimePreviewEnabled,
 } from "../../../../../../core/edit/state/publishedValues.ts";
+import {
+  resolveBlockAreaIndex,
+  selectedBlockAreaId,
+} from "../../../../../../core/edit/noise/blockAreaSelection.ts";
 import { lineSelectionGroups } from "../../../../../../core/edit/state/lineSelectionInput.ts";
 import {
+  formatCombinedExpression,
   formatLineSelectionExpression,
+  noiseTokensForSelection,
   resolveLineSelection,
   sameLineOrder,
   tokensForSelection,
@@ -191,22 +201,63 @@ export function bindEditorInteractions(groups: EditorBindingDependencies) {
     return Array.from({ length }, (unused, index) => index);
   };
   const syncLineInput = () => {
+    const session = deps.getSession();
     const selection = editorLineSelection.get();
-    if (selection.length <= 1) {
-      editorLineInput.set(editorLine.get());
-      return;
-    }
     const groups = lineGroups();
-    const tokens = tokensForSelection(
+    const lineTokens = tokensForSelection(
       editorLineTokens.get(),
       selection,
       lineAvailability(),
       groups,
     );
-    editorLineInput.set(
-      formatLineSelectionExpression(tokens, selection, Number(editorLine.get()), groups),
-    );
+    const activeLine = Number(editorLine.get());
+    const noiseIndices = editorMultiLineNoiseIndices.get();
+    const availableNoise = editorNoiseOptions.get().map((option) => option.index);
+    const resolvedNoise = resolveBlockAreaIndex(session.chart, selectedBlockAreaId.get());
+    const activeNoiseIndex = resolvedNoise >= 0 ? resolvedNoise : null;
+
+    if (session.noiseMode === "single" && activeNoiseIndex !== null) {
+      editorLineInput.set(`#${activeNoiseIndex}`);
+      return;
+    }
+
+    if (noiseIndices.length > 0) {
+      const noiseTokens = noiseTokensForSelection(
+        session.multiLineNoiseTokens,
+        noiseIndices,
+        availableNoise,
+      );
+      const activeNoise =
+        activeNoiseIndex !== null && noiseIndices.includes(activeNoiseIndex)
+          ? activeNoiseIndex
+          : null;
+      const includeLines = session.noiseMode !== "multi" || session.multiLineIndices.length > 1;
+      editorLineInput.set(
+        formatCombinedExpression({
+          lineTokens: includeLines ? lineTokens : [],
+          lines: includeLines ? selection : [],
+          activeLine: includeLines && selection.length > 1 ? activeLine : undefined,
+          groups,
+          noiseTokens,
+          noiseIndices,
+          activeNoise,
+          showEmptyNoiseAnnotation: true,
+        }),
+      );
+      return;
+    }
+
+    if (selection.length <= 1) {
+      editorLineInput.set(editorLine.get());
+      return;
+    }
+    editorLineInput.set(formatLineSelectionExpression(lineTokens, selection, activeLine, groups));
   };
+  deps.scope.add(selectedBlockAreaId.subscribe(syncLineInput));
+  deps.scope.add(editorMultiLineNoiseIndices.subscribeKey(syncLineInput));
+  deps.scope.add(editorMultiLineMode.subscribeKey(syncLineInput));
+  deps.scope.add(editorNoiseTimelineActive.subscribeKey(syncLineInput));
+  deps.scope.add(editorNoiseOptions.subscribeKey(syncLineInput));
   deps.scope.add(
     editorLine.subscribeKey(() => {
       syncLineInput();

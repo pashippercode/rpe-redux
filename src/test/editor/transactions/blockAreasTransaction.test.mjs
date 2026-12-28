@@ -1,5 +1,6 @@
 /**
- * Regression tests for noise block-area transactions, field validation, and diffs.
+ * Regression tests for noise block-area transactions, diffs, virtual active
+ * interval round-trips, and selective-undo endpoint conflicts.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -9,7 +10,14 @@ import {
   createChartObjectId,
   isChartObjectId,
 } from "../../../core/global/chart/identity.ts";
+import { setNoiseLineMode, noiseLineSettings } from "../../../core/global/chart/noise/noiseLine.ts";
+import {
+  NOISE_ACTIVE_EVENTS,
+  chartWithEventLists,
+  noiseActiveEvents,
+} from "../../../core/edit/events/eventTracks.ts";
 import { EditorSession } from "../../../core/edit/session/session.ts";
+import { selectiveUndo } from "../../../core/edit/session/selectiveUndo.ts";
 import { computeTransactionDiff } from "../../../core/edit/transaction/diff.ts";
 import { applyChartTransaction } from "../../../core/edit/transaction/preview.ts";
 
@@ -310,4 +318,149 @@ test("computeTransactionDiff counts blockAreas and ignores sentinel infinite bea
     updated: 0,
     deleted: 1,
   });
+});
+
+test("noiseActiveEvents preserves readyFlash and unknown fields while stripping synthetic event fields", () => {
+  const baseLine = setNoiseLineMode({ Name: "Noise", notes: [], eventLayers: [] }, "normal");
+  const settings = noiseLineSettings(baseLine);
+  const line = {
+    ...baseLine,
+    _reduxNoiseLine: {
+      ...settings,
+      area: {
+        ...settings.area,
+        activeIntervals: [
+          {
+            startTime: beat(1),
+            endTime: beat(2),
+            readyFlash: 0,
+            customTag: "zero",
+            nested: { ok: 1 },
+          },
+          { startTime: beat(3), endTime: beat(4), readyFlash: false, customTag: "off" },
+          { startTime: beat(5), endTime: beat(6), readyFlash: 0.25, customTag: "lead" },
+        ],
+      },
+    },
+  };
+
+  const projected = noiseActiveEvents(line);
+  assert.equal(projected[0].readyFlash, 0);
+  assert.equal(projected[0].customTag, "zero");
+  assert.deepEqual(projected[0].nested, { ok: 1 });
+  assert.equal(projected[1].readyFlash, false);
+  assert.equal(projected[1].customTag, "off");
+  assert.equal(projected[2].readyFlash, 0.25);
+  assert.equal(projected[2].customTag, "lead");
+
+  const chart = { BPMList: [{ bpm: 120, startTime: beat(0) }], judgeLineList: [line] };
+  const written = chartWithEventLists(
+    chart,
+    0,
+    0,
+    new Map([
+      [
+        NOISE_ACTIVE_EVENTS,
+        [
+          {
+            ...projected[0],
+            easingLeft: 0.1,
+            easingRight: 0.9,
+            bezier: 1,
+            bezierPoints: [0, 0, 1, 1],
+            linkgroup: 2,
+            isFake: 1,
+            id: "synth-id",
+            inst: 1,
+            trajectory: { version: 1 },
+            font: "Arial",
+          },
+          projected[1],
+          projected[2],
+          { startTime: beat(7), endTime: beat(8), start: 1, end: 1, extra: "default-flash" },
+        ],
+      ],
+    ]),
+  );
+
+  const saved = noiseLineSettings(written.judgeLineList[0]).area.activeIntervals;
+  assert.deepEqual(saved[0], {
+    startTime: beat(1),
+    endTime: beat(2),
+    readyFlash: 0,
+    customTag: "zero",
+    nested: { ok: 1 },
+  });
+  assert.deepEqual(saved[1], {
+    startTime: beat(3),
+    endTime: beat(4),
+    readyFlash: false,
+    customTag: "off",
+  });
+  assert.deepEqual(saved[2], {
+    startTime: beat(5),
+    endTime: beat(6),
+    readyFlash: 0.25,
+    customTag: "lead",
+  });
+  assert.deepEqual(saved[3], {
+    startTime: beat(7),
+    endTime: beat(8),
+    readyFlash: 0.5,
+    extra: "default-flash",
+  });
+
+  for (const invalid of [-0.1, Number.NaN, Number.POSITIVE_INFINITY, "0.5", null]) {
+    assert.throws(() =>
+      chartWithEventLists(
+        chart,
+        0,
+        0,
+        new Map([
+          [
+            NOISE_ACTIVE_EVENTS,
+            [{ startTime: beat(1), endTime: beat(2), start: 1, end: 1, readyFlash: invalid }],
+          ],
+        ]),
+      ),
+    );
+  }
+});
+
+test("selectiveUndo conflicts on opposite blockArea appearTime/disappearTime edits and merges independent fields", () => {
+  const makeSession = () => {
+    const chart = createChart();
+    chart.blockAreaList = [makeArea({ id: "area-1", Name: "Before", isInvert: false })];
+    return new EditorSession(chart);
+  };
+  const commitArea = (session, label, patch) => {
+    const chart = session.chart;
+    const blockAreaList = [{ ...chart.blockAreaList[0], ...patch }];
+    assert.equal(session.commitChart(label, { ...chart, blockAreaList }), true);
+    return session.history.undoStack.at(-1).id;
+  };
+
+  // Forward direction: appearTime then disappearTime.
+  const firstSession = makeSession();
+  const appearId = commitArea(firstSession, "appear", { appearTime: beat(2) });
+  commitArea(firstSession, "disappear", { disappearTime: beat(12) });
+  const firstBefore = firstSession.chart;
+  assert.equal(selectiveUndo(firstSession, appearId, "undo appear").status, "conflict");
+  assert.equal(firstSession.chart, firstBefore);
+
+  // Reverse direction: disappearTime then appearTime.
+  const secondSession = makeSession();
+  const disappearId = commitArea(secondSession, "disappear", { disappearTime: beat(20) });
+  commitArea(secondSession, "appear", { appearTime: beat(1) });
+  const secondBefore = secondSession.chart;
+  assert.equal(selectiveUndo(secondSession, disappearId, "undo disappear").status, "conflict");
+  assert.equal(secondSession.chart, secondBefore);
+
+  // Independent fields on the same block area merge cleanly.
+  const mergeSession = makeSession();
+  const nameId = commitArea(mergeSession, "rename", { Name: "After" });
+  commitArea(mergeSession, "invert", { isInvert: true });
+  assert.equal(selectiveUndo(mergeSession, nameId, "undo rename").status, "committed");
+  assert.equal(mergeSession.chart.blockAreaList[0].Name, "Before");
+  assert.equal(mergeSession.chart.blockAreaList[0].isInvert, true);
 });

@@ -5,6 +5,7 @@
  * Canvas preparation and grid-part selection live here; beat math comes from
  * `core` and projection from the viewport.
  */
+import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
 import type { TimelineGridReceiver } from "./timelineReceiver.ts";
 import type { TimelineArea } from "../../../../../../core/edit/timeline/types.ts";
 import { readCanvasPalette } from "../../../canvas/palette.ts";
@@ -110,7 +111,9 @@ export function gridBatchKey(
     session.multiLineMode,
     session.notesMode,
     session.eventsMode,
+    session.noiseMode,
     session.targetLineIndices.join(","),
+    session.targetNoiseIndices?.join(",") ?? "",
     receiver.appearance.barWidth,
     receiver.appearance.barAlpha,
     receiver.appearance.hoverGuidesEnabled,
@@ -482,7 +485,7 @@ export function gridForLine(
   playBeat: number,
   lineIndex: number,
   parts: GridParts = {},
-  area: TimelineArea = this.getSession().multiLineMode,
+  area: TimelineArea = multiLineTimelineArea(this.getSession().multiLineMode),
 ): void {
   const palette = this.cache.palette() ?? readCanvasPalette();
   const factor = this.viewport.factorForLine(lineIndex);
@@ -596,24 +599,31 @@ export function drawMultiLineGrid(
   area: TimelineArea = "events",
   parts: GridParts = {},
 ): void {
+  const session = this.getSession();
+  const isNoise = area === "events" && session.isMultiLineNoise;
+  const panelCount = isNoise ? this.viewport.panelCount("events") : 0;
+  if (isNoise && panelCount <= 0) {
+    return;
+  }
   const panelWidth = this.viewport.panelWidth(width, area);
   const stride = this.viewport.panelStride(width, area);
   const offset = this.viewport.multiLineViewportOffset(width, area);
-  const targetLines = this.getSession().targetLineIndices;
-  const [firstPanel, lastPanel] = this.viewport.visiblePanelRange(width, area);
+  const targetLines = session.targetLineIndices;
+  const [firstPanel, rawLastPanel] = this.viewport.visiblePanelRange(width, area);
+  const lastPanel = isNoise ? Math.min(rawLastPanel, panelCount - 1) : rawLastPanel;
   if (parts.playhead && !parts.lines) {
     const palette = this.cache.palette() ?? readCanvasPalette();
     const lineWidth = playheadLineWidth(this.appearance);
     const color = this.appearance.playheadColor ?? palette.playhead;
     const playSeconds = this.viewport.tempo.seconds(playBeat);
+    const playLineBeat = this.viewport.tempo.beat(playSeconds);
     const commands: RenderCommand[] = [];
     for (let panel = firstPanel; panel <= lastPanel; panel++) {
-      const lineIndex = targetLines[panel];
+      const lineIndex = isNoise ? session.lineIndex : targetLines[panel];
       if (lineIndex === undefined) {
         continue;
       }
       const left = panel * stride - offset;
-      const playLineBeat = this.viewport.tempo.beat(playSeconds);
       const vertical = this.viewport.verticalForLine(playLineBeat, lineIndex, height, area);
       if (!Number.isFinite(vertical)) {
         continue;
@@ -632,7 +642,7 @@ export function drawMultiLineGrid(
     return;
   }
   for (let panel = firstPanel; panel <= lastPanel; panel++) {
-    const lineIndex = targetLines[panel];
+    const lineIndex = isNoise ? session.lineIndex : targetLines[panel];
     if (lineIndex === undefined) {
       continue;
     }

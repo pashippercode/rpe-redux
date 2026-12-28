@@ -8,8 +8,21 @@
  */
 import { useLayoutEffect, type RefObject } from "react";
 
-/** One created row or folder waiting to be revealed after its commit. */
-export type LineTreeReveal = { kind: "line"; index: number } | { kind: "group"; group: number };
+/** One created row, folder, or noise area waiting to be revealed after its commit. */
+export type LineTreeReveal =
+  | { kind: "line"; index: number }
+  | { kind: "group"; group: number }
+  | { kind: "noise"; key: string };
+
+/** Locate a mounted noise-area row by its selection key without escaping issues. */
+function findNoiseRow(container: HTMLElement, key: string): HTMLElement | null {
+  for (const element of container.querySelectorAll<HTMLElement>("[data-noise-area-key]")) {
+    if (element.dataset.noiseAreaKey === key) {
+      return element;
+    }
+  }
+  return null;
+}
 
 /** Scrolls the pending created row or folder into the tree's visible window. */
 export function useLineTreeReveal(
@@ -29,7 +42,9 @@ export function useLineTreeReveal(
     const target =
       reveal.kind === "line"
         ? rowRefs.current.get(reveal.index)
-        : container.querySelector<HTMLElement>(`[data-group-index="${reveal.group}"]`);
+        : reveal.kind === "group"
+          ? container.querySelector<HTMLElement>(`[data-group-index="${reveal.group}"]`)
+          : findNoiseRow(container, reveal.key);
     if (!target) {
       return;
     }

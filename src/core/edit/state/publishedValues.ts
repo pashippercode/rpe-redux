@@ -13,6 +13,11 @@
  */
 import { defineValue } from "../../state/values.ts";
 import type { LineSelectionToken } from "./lineSelectionTokens.ts";
+import {
+  NOISE_TIMELINE_TRACKS,
+  type MultiLineMode,
+  type NoiseTimelineTrackId,
+} from "../session/session.ts";
 
 /** The judgeline the editor is on, as the line field's text. */
 export const editorLine = defineValue({ id: "editor.line", initial: "0" });
@@ -212,7 +217,7 @@ export const editorMultiLineActive = defineValue({
 });
 
 /** Which area the multi-panel timeline edits. Read with `editorMultiLineActive`. */
-export const editorMultiLineMode = defineValue<"notes" | "events">({
+export const editorMultiLineMode = defineValue<MultiLineMode>({
   id: "editor.multiLineMode",
   initial: "notes",
 });
@@ -221,4 +226,38 @@ export const editorMultiLineMode = defineValue<"notes" | "events">({
 export const editorMultiLineMerge = defineValue({
   id: "editor.multiLineMerge",
   initial: true,
+});
+
+/** Label-ready view of one native noise area for the toolbar picker and multi-line list. */
+export interface EditorNoiseOption {
+  readonly index: number;
+  readonly key: string;
+  readonly name: string;
+  readonly label: string;
+  readonly color?: unknown;
+  readonly isInvert: boolean;
+}
+
+/** Authored native noise areas published for the toolbar picker and multi-line list. */
+export const editorNoiseOptions = defineValue<readonly EditorNoiseOption[]>({
+  id: "editor.noiseOptions",
+  initial: [],
+});
+
+/** Optional `#` noise-area index filter used by multi-line noise mode (empty shows all). */
+export const editorMultiLineNoiseIndices = defineValue<readonly number[]>({
+  id: "editor.multiLineNoiseIndices",
+  initial: [],
+});
+
+/** Visible tracks rendered inside the native noise-area timeline. */
+export const editorMultiLineNoiseTracks = defineValue<readonly NoiseTimelineTrackId[]>({
+  id: "editor.multiLineNoiseTracks",
+  initial: [...NOISE_TIMELINE_TRACKS],
+});
+
+/** True whenever the event timeline is currently displaying a single or multi-line noise view. */
+export const editorNoiseTimelineActive = defineValue<boolean>({
+  id: "editor.noiseTimelineActive",
+  initial: false,
 });

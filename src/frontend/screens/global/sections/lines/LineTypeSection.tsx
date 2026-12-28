@@ -8,6 +8,7 @@
  */
 import { Button } from "../../../../../design/components/button/Button.tsx";
 import { FieldRow } from "../../../../../design/components/field/FieldRow.tsx";
+import { Icon } from "../../../../../design/components/icon/Icon.tsx";
 import { Segmented } from "../../../../../design/components/segmented/Segmented.tsx";
 import { Select } from "../../../../../design/components/select/Select.tsx";
 import { t } from "../../../../../i18n/index.ts";
@@ -36,6 +37,8 @@ export interface LineTypeSectionProps {
   resets: ReturnType<typeof createLineResets>;
   commitField(field: LineField): void;
   onSetTexture(name: string): void;
+  /** Converts the current legacy `_reduxNoiseLine` into a top-level `blockAreaList` entry. */
+  onConvertNoiseLine?(): void;
 }
 
 /** Renders one high-level purpose and the options that purpose enables. */
@@ -51,6 +54,7 @@ export function LineTypeSection({
   resets,
   commitField,
   onSetTexture,
+  onConvertNoiseLine,
 }: LineTypeSectionProps) {
   if (!selectedLine) {
     return null;
@@ -156,7 +160,22 @@ export function LineTypeSection({
             />
           )}
           {lineTraits.isNoise && (
-            <p className="hint">{t("editorPanels.linePanel.typeNoiseHint")}</p>
+            <>
+              <p className="hint">{t("editorPanels.linePanel.typeNoiseHint")}</p>
+              {onConvertNoiseLine && (
+                <Button
+                  type="button"
+                  variant="outlined"
+                  block
+                  className="line-panel-noise-convert"
+                  data-tip-desc={t("editorPanels.linePanel.convertNoiseLineHint")}
+                  onClick={onConvertNoiseLine}
+                >
+                  <Icon name="forward" size={14} />
+                  {t("editorPanels.linePanel.convertNoiseLine")}
+                </Button>
+              )}
+            </>
           )}
           {lineTraits.isUi && <p className="hint">{t("editorPanels.linePanel.typeUiHint")}</p>}
         </>

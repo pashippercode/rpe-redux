@@ -4,6 +4,7 @@
  * the runtime.
  */
 import { EditorSession } from "../../../../../../core/edit/session/session.ts";
+import { selectedBlockAreaId } from "../../../../../../core/edit/noise/blockAreaSelection.ts";
 
 import { resolveSelectionPane } from "./selectionPaneRouting.ts";
 import { applySelectionPaneAction } from "../commands/selectionPanes.ts";
@@ -24,14 +25,19 @@ export function createSessionSelection(options: SessionSelectionOptions) {
   let signature = "";
   let lastRevision = -1;
   let lastLineIndex: number | null = null;
+  let lastNoiseKey: string | null = null;
   return {
     /** Applies the routing decision when the selection signature changed. */
     route(session: EditorSession, activePane: string): void {
       const pointerSelection = session.selectionRevision !== lastRevision;
+      const currentNoiseKey = selectedBlockAreaId.get();
+      const targetChanged =
+        lastLineIndex !== null &&
+        (session.lineIndex !== lastLineIndex || currentNoiseKey !== lastNoiseKey);
       const routing = resolveSelectionPane(session, options.layer(), {
         activePane,
         initialRoute: lastLineIndex === null,
-        lineChanged: lastLineIndex !== null && session.lineIndex !== lastLineIndex,
+        lineChanged: targetChanged,
         pointerSelection,
         ...options.state(),
       });
@@ -41,12 +47,14 @@ export function createSessionSelection(options: SessionSelectionOptions) {
         applySelectionPaneAction(routing.action, options.effects);
       }
       lastLineIndex = session.lineIndex;
+      lastNoiseKey = currentNoiseKey;
     },
     /** Forgets the last signature so the next selection routes again. */
     reset(): void {
       signature = "";
       lastRevision = -1;
       lastLineIndex = null;
+      lastNoiseKey = null;
     },
   };
 }

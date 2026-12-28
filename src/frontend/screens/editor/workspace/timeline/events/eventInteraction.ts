@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- judge-line and native noise-area pointer interactions share one event-canvas controller. */
 /**
  * Pointer interaction for the event field: hit testing, placement, selection,
  * and edge trimming. Gestures become event commands; chart data stays outside.
@@ -13,7 +14,20 @@ import {
   eventEdgePointerDelta,
 } from "../../../../../../core/edit/timeline/dragPreview.ts";
 import { dragPrekeyHeld } from "../../../../../../core/edit/timeline/dragPrekey.ts";
-import { beatValue, toBeat, type Beat } from "../../../../../../core/global/chart/timing/beat.ts";
+import {
+  addBeats,
+  beatValue,
+  maxBeat,
+  toBeat,
+  type Beat,
+} from "../../../../../../core/global/chart/timing/beat.ts";
+import type { BlockArea } from "../../../../../../core/global/chart/noise/blockArea.ts";
+import { selectBlockArea } from "../../../../../../core/edit/noise/blockAreaSelection.ts";
+import {
+  parseNoiseSelectionKey,
+  type EditorSession,
+  type NoiseTimelineTrackId,
+} from "../../../../../../core/edit/session/session.ts";
 import { t } from "../../../../../../i18n/index.ts";
 import type { LineEventValue } from "../../../../../../core/global/chart/chart.ts";
 import { eventTypeAt } from "../drawing/tracks.ts";
@@ -47,8 +61,71 @@ import {
   syncEventDragPreview,
 } from "./eventEdgeDrag.ts";
 import { drawPendingEvent } from "./eventOverlayDrawing.ts";
+import {
+  computeNoisePanelLayouts,
+  drawNoisePendingPlacement,
+  getNoiseHitRects,
+  hitTestNoisePanelColumn,
+  setNoiseDragPreview,
+  type NoiseDragPreviewState,
+  type NoisePendingPlacement,
+  type NoiseTimelineHitRect,
+} from "./noiseMultiLineDrawing.ts";
+import {
+  commitNoiseDrag,
+  insertNoiseTimelineItem,
+  NOISE_DEFAULT_EVENT_LENGTH,
+  NOISE_DEFAULT_INTERVAL_LENGTH,
+  runNoisePlacementStep,
+  ZERO_BEAT,
+  type NoiseDragState,
+  type NoisePlacementHost,
+} from "./noiseTimelinePlacement.ts";
 import { errorMessage } from "../../../../../../core/utils/errors.ts";
 import { pointerInteractionChanged } from "../interaction/timelinePointerState.ts";
+
+const NOISE_EDGE_THRESHOLD_PX = 7;
+const NOISE_MIN_EDGE_HEIGHT_PX = 14;
+const NOISE_DOUBLE_CLICK_MS = 360;
+const NOISE_DOUBLE_CLICK_DISTANCE_PX = 6;
+const NOISE_DRAG_MOVE_THRESHOLD_PX = 2;
+
+/** Previous empty-field primary press used for noise double-click creation. */
+interface LastNoiseClick {
+  time: number;
+  x: number;
+  y: number;
+}
+
+/** Topmost noise-timeline hit rectangle containing `point`. */
+function noiseHitAt(owner: object, point: TimelinePoint): NoiseTimelineHitRect | undefined {
+  const rects = getNoiseHitRects(owner);
+  for (let index = rects.length - 1; index >= 0; index -= 1) {
+    const rect = rects[index];
+    if (
+      point.x >= rect.x &&
+      point.x < rect.x + rect.width &&
+      point.y >= rect.y &&
+      point.y < rect.y + rect.height
+    ) {
+      return rect;
+    }
+  }
+  return undefined;
+}
+
+/** Edge or body drag kind for a press inside a noise bar (top is `endTime`). */
+function noiseEdgeKind(rect: NoiseTimelineHitRect, pointY: number): NoiseDragPreviewState["kind"] {
+  if (rect.height >= NOISE_MIN_EDGE_HEIGHT_PX) {
+    if (pointY <= rect.y + NOISE_EDGE_THRESHOLD_PX) {
+      return "endTime";
+    }
+    if (pointY >= rect.y + rect.height - NOISE_EDGE_THRESHOLD_PX) {
+      return "startTime";
+    }
+  }
+  return "move";
+}
 
 /** Event hit rectangle, matching an element of `timeline.eventRects`. */
 interface EventRect {
@@ -79,16 +156,67 @@ export class EventInteraction implements EventInteractionHandle {
   timeline: TimelineEventInteractionReceiver;
   canvas: HTMLCanvasElement;
   reportError: (error: unknown) => void;
-  drag: TimelineEventDrag | null;
-  pending: EventInteractionHandle["pending"];
+  private dragState: TimelineEventDrag | null;
+  private pendingState: EventInteractionHandle["pending"];
+  private noisePending: NoisePendingPlacement | null;
+  private noiseDrag: NoiseDragState | null;
+  private lastNoiseClick: LastNoiseClick | null;
 
   /** Bind the interaction to the event canvas and its error reporter. */
   constructor(timeline: TimelineEventInteractionReceiver, reportError: (error: unknown) => void) {
     this.timeline = timeline;
     this.canvas = timeline.eventsCanvas;
     this.reportError = reportError;
-    this.drag = null;
-    this.pending = null;
+    this.dragState = null;
+    this.pendingState = null;
+    this.noisePending = null;
+    this.noiseDrag = null;
+    this.lastNoiseClick = null;
+  }
+
+  /** Active event-canvas pointer drag, clearing any transient noise drag when reset to null. */
+  get drag(): TimelineEventDrag | null {
+    return this.dragState;
+  }
+
+  set drag(value: TimelineEventDrag | null) {
+    this.dragState = value;
+    if (value === null) {
+      this.cancelNoiseDrag();
+    }
+  }
+
+  /** Active two-step placement anchor, clearing any pending noise placement when reset to null. */
+  get pending(): EventInteractionHandle["pending"] {
+    return this.pendingState;
+  }
+
+  set pending(value: EventInteractionHandle["pending"]) {
+    this.pendingState = value;
+    if (value === null) {
+      this.noisePending = null;
+    }
+  }
+
+  /** Abort an active noise drag and clear its preview without committing to history. */
+  cancelNoiseDrag(pointerId?: number): void {
+    const active = this.noiseDrag;
+    this.noiseDrag = null;
+    if (active || this.noisePending) {
+      this.lastNoiseClick = null;
+    }
+    if (this.noisePending) {
+      this.noisePending = null;
+      this.pendingState = null;
+    }
+    const captureId = pointerId ?? active?.pointerId;
+    if (captureId !== undefined) {
+      this.canvas.releasePointerCapture?.(captureId);
+    }
+    setNoiseDragPreview(this.timeline, null);
+    if (active) {
+      this.canvas.style.cursor = "default";
+    }
   }
 
   /** Event rectangles containing `point`, topmost first. */
@@ -201,6 +329,36 @@ export class EventInteraction implements EventInteractionHandle {
     return beatValue(this.beatDelta());
   }
 
+  /** Arm or complete two-step placement (`Q` / `R` / `0-9`) inside the native noise timeline. */
+  private placeNoise(
+    _session: EditorSession,
+    type?: string | null,
+    beat?: number | Beat,
+    easingType?: number | null,
+    inst = false,
+  ): boolean {
+    const host: NoisePlacementHost = {
+      getSession: this.timeline.getSession,
+      canvasWidth: this.canvas.clientWidth,
+      cursor: this.timeline.gestures.eventCursor,
+      viewport: this.timeline.viewport as unknown as NoisePlacementHost["viewport"],
+    };
+    const result = runNoisePlacementStep(host, this.noisePending, {
+      type,
+      beat,
+      easingType,
+      inst,
+    });
+    this.noisePending = result.pending;
+    this.pendingState = result.pending
+      ? { type: result.pending.track, beat: result.pending.beat, inst: result.pending.inst }
+      : null;
+    if (result.handled) {
+      this.timeline.changed();
+    }
+    return result.handled;
+  }
+
   /**
    * Arm placement of a new event, or commit it when placement is already pending.
    * The key used to complete placement decides whether the event is hooked:
@@ -213,6 +371,9 @@ export class EventInteraction implements EventInteractionHandle {
     inst = false,
   ): boolean {
     const session = this.timeline.getSession();
+    if (session.noiseMode === "single" || session.noiseMode === "multi") {
+      return this.placeNoise(session, type, beat, easingType, inst);
+    }
     if (!session.editable || !session.line) {
       return false;
     }
@@ -285,13 +446,255 @@ export class EventInteraction implements EventInteractionHandle {
     return true;
   }
 
+  /** Insert a new noise active interval or transform event from a double-click. */
+  private addNoiseItemAt(
+    session: EditorSession,
+    areaIndex: number,
+    areaKey: string,
+    area: BlockArea,
+    track: NoiseTimelineTrackId,
+    pointY: number,
+  ): void {
+    const startBeat = maxBeat(ZERO_BEAT, this.timeline.viewport.eventBeatAtTriple(pointY, ""));
+    const length = track === "active" ? NOISE_DEFAULT_INTERVAL_LENGTH : NOISE_DEFAULT_EVENT_LENGTH;
+    insertNoiseTimelineItem(
+      session,
+      areaIndex,
+      areaKey,
+      area,
+      track,
+      startBeat,
+      addBeats(startBeat, length),
+    );
+    this.timeline.changed();
+  }
+
+  /** Handle pointer press while the native noise-area timeline is active. */
+  private noiseDown(event: PointerEvent, session: EditorSession, point: TimelinePoint): void {
+    if (event.button !== 0) {
+      return;
+    }
+    if (document.activeElement !== this.canvas) {
+      this.canvas.focus({ preventScroll: true });
+    }
+    this.timeline.gestures.eventCursor = point;
+    this.timeline.gestures.clipboardPointer = point;
+    this.timeline.gestures.hoverArea = "events";
+    session.selectionRevision += 1;
+    if (this.noisePending) {
+      this.placeNoise(session, undefined, undefined, undefined, this.noisePending.inst);
+      return;
+    }
+    const toggleSelection = Boolean(event.ctrlKey || event.metaKey);
+    const hit = noiseHitAt(this.timeline, point);
+    if (hit) {
+      this.lastNoiseClick = null;
+      if (toggleSelection) {
+        applyPointerSelection(session.noiseSelection, hit.key, "toggle");
+      } else {
+        applyPointerSelection(session.noiseSelection, hit.key, "replace");
+      }
+      selectBlockArea(hit.areaKey);
+      session.focus = "events";
+      session.selectionMode = !session.noiseSelection.size
+        ? "none"
+        : toggleSelection
+          ? "multi"
+          : "single";
+      session.notify("selection");
+      if (!toggleSelection && session.editable) {
+        const targets = new Set(session.noiseSelection);
+        let hasActive = false;
+        let hasEvent = false;
+        for (const key of targets) {
+          const parsed = parseNoiseSelectionKey(key);
+          if (parsed?.kind === "active") {
+            hasActive = true;
+          } else if (parsed?.kind === "event") {
+            hasEvent = true;
+          }
+        }
+        this.noiseDrag = {
+          pointerId: event.pointerId,
+          kind: noiseEdgeKind(hit, point.y),
+          targets,
+          startY: point.y,
+          startBeat: this.timeline.viewport.eventBeatAt(point.y, "", false),
+          deltaBeats: 0,
+          moved: false,
+          hasActive,
+          hasEvent,
+        };
+        try {
+          this.canvas.setPointerCapture?.(event.pointerId);
+        } catch {
+          // Ignore rejected capture in synthetic pointer environments.
+        }
+      }
+      this.timeline.changed();
+      return;
+    }
+    const layouts = computeNoisePanelLayouts(
+      this.timeline as unknown as Parameters<typeof computeNoisePanelLayouts>[0],
+      this.canvas.clientWidth,
+    );
+    const panelHit = hitTestNoisePanelColumn(layouts, point);
+    if (panelHit) {
+      selectBlockArea(panelHit.panel.areaKey);
+    }
+    if (!toggleSelection && panelHit && !panelHit.inHeader && panelHit.column) {
+      if (this.timeline.gestures.tool && session.editable) {
+        this.lastNoiseClick = null;
+        this.placeNoise(session, null);
+        return;
+      }
+      const now = performance.now();
+      const previous = this.lastNoiseClick;
+      const isDoubleClick =
+        previous !== null &&
+        now - previous.time <= NOISE_DOUBLE_CLICK_MS &&
+        Math.hypot(point.x - previous.x, point.y - previous.y) <= NOISE_DOUBLE_CLICK_DISTANCE_PX;
+      if (isDoubleClick && session.editable) {
+        this.lastNoiseClick = null;
+        this.addNoiseItemAt(
+          session,
+          panelHit.panel.areaIndex,
+          panelHit.panel.areaKey,
+          panelHit.panel.area,
+          panelHit.column.track,
+          point.y,
+        );
+        return;
+      }
+      this.lastNoiseClick = { time: now, x: point.x, y: point.y };
+    } else {
+      this.lastNoiseClick = null;
+    }
+    if (session.isMultiLineNoise && this.timeline.viewport.panelCount("events") > 1) {
+      this.drag = {
+        kind: "multi-pan",
+        pointerId: event.pointerId,
+        start: point,
+        current: point,
+        clearOnClick: !toggleSelection,
+      };
+      try {
+        this.canvas.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Ignore rejected capture in synthetic pointer environments.
+      }
+      this.timeline.changed();
+      return;
+    }
+    if (!toggleSelection && session.noiseSelection.size > 0) {
+      session.noiseSelection.clear();
+      session.selectionMode = "none";
+      session.notify("selection");
+    }
+    this.timeline.changed();
+  }
+
+  /** Advance a noise bar drag preview or update the hover resize/grab cursor. */
+  private noiseMove(event: PointerEvent, point: TimelinePoint): void {
+    const drag = this.noiseDrag;
+    if (drag) {
+      if (drag.pointerId !== event.pointerId) {
+        return;
+      }
+      const rawDelta = this.timeline.viewport.eventBeatAt(point.y, "", false) - drag.startBeat;
+      const division = this.timeline.viewport.division;
+      const deltaBeats =
+        this.timeline.viewport.snapY !== false && division > 0
+          ? Math.round(rawDelta * division) / division
+          : rawDelta;
+      drag.deltaBeats = deltaBeats;
+      if (
+        Math.abs(point.y - drag.startY) > NOISE_DRAG_MOVE_THRESHOLD_PX ||
+        Math.abs(deltaBeats) > 1e-6
+      ) {
+        drag.moved = true;
+      }
+      setNoiseDragPreview(this.timeline, {
+        kind: drag.kind,
+        targets: drag.targets,
+        deltaBeats,
+      });
+      this.canvas.style.cursor = drag.kind === "move" ? "grabbing" : "ns-resize";
+      this.timeline.changed();
+      return;
+    }
+    if (this.noisePending) {
+      this.canvas.style.cursor = "crosshair";
+      this.timeline.changed();
+      return;
+    }
+    const hit = noiseHitAt(this.timeline, point);
+    if (!hit) {
+      this.canvas.style.cursor = "default";
+    } else {
+      this.canvas.style.cursor = noiseEdgeKind(hit, point.y) === "move" ? "grab" : "ns-resize";
+    }
+    this.timeline.changed();
+  }
+
+  /** Finalize a noise bar drag and commit its beat shift in one undo step. */
+  private noiseUp(event: PointerEvent, session: EditorSession): void {
+    const drag = this.noiseDrag;
+    if (!drag) {
+      return;
+    }
+    if (drag.pointerId !== event.pointerId) {
+      return;
+    }
+    if (event.type === "pointercancel") {
+      this.cancelNoiseDrag(event.pointerId);
+      this.timeline.changed();
+      return;
+    }
+    this.noiseDrag = null;
+    this.canvas.releasePointerCapture?.(event.pointerId);
+    setNoiseDragPreview(this.timeline, null);
+    if (drag.moved && Math.abs(drag.deltaBeats) > 1e-6) {
+      try {
+        commitNoiseDrag(session, drag);
+      } catch (error) {
+        this.reportError(error);
+      }
+    }
+    this.canvas.style.cursor = "default";
+    this.timeline.changed();
+  }
+
   /** Handle an event-field press: selection, marquee start, placement, or pan. */
   down(event: PointerEvent): void {
-    if (![0, 2].includes(event.button)) {
+    if (![0, 1, 2].includes(event.button)) {
       return;
     }
     event.preventDefault?.();
     this.timeline.setPreviewChart(null);
+    const session = this.timeline.getSession();
+    const point = this.timeline.viewport.point(event, this.canvas);
+    if (event.button === 1) {
+      if (session.multiLineActive && this.timeline.viewport.panelCount("events") > 1) {
+        this.drag = {
+          kind: "multi-pan",
+          pointerId: event.pointerId,
+          start: point,
+          current: point,
+          clearOnClick: false,
+        };
+        try {
+          this.canvas.setPointerCapture?.(event.pointerId);
+        } catch {
+          // Ignore rejected capture in synthetic pointer environments.
+        }
+      }
+      return;
+    }
+    if (session.noiseMode === "single" || session.noiseMode === "multi") {
+      this.noiseDown(event, session, point);
+      return;
+    }
     if (
       this.drag &&
       (this.drag.kind === "rectangle" || this.drag.kind === "sweep") &&
@@ -305,7 +708,6 @@ export class EventInteraction implements EventInteractionHandle {
     if (this.drag?.kind === "rectangle" || this.drag?.kind === "sweep") {
       return;
     }
-    const session = this.timeline.getSession();
     const selectEvent = matchesSelectionShortcut(
       SELECTION_SHORTCUT_IDS.event,
       event,
@@ -340,7 +742,6 @@ export class EventInteraction implements EventInteractionHandle {
     if (event.button === 0) {
       session.selectionRevision += 1;
     }
-    const point = this.timeline.viewport.point(event, this.canvas);
     this.timeline.gestures.cursorLineIndex = this.timeline.viewport.lineIndexAt(
       point.x,
       this.canvas.clientWidth,
@@ -555,6 +956,32 @@ export class EventInteraction implements EventInteractionHandle {
     const previousCursorLineIndex = this.timeline.gestures.cursorLineIndex;
     const previousHoverArea = this.timeline.gestures.hoverArea;
     const point = this.timeline.viewport.point(event, this.canvas);
+    const session = this.timeline.getSession();
+    const drag = this.drag;
+    if (session.noiseMode === "single" || session.noiseMode === "multi") {
+      this.timeline.gestures.eventCursor = point;
+      this.timeline.gestures.clipboardPointer = point;
+      this.timeline.gestures.hoverArea = "events";
+      if (drag?.kind === "multi-pan") {
+        if (drag.pointerId !== event.pointerId) {
+          return;
+        }
+        const previous = drag.current;
+        drag.current = point;
+        drag.currentWorldX =
+          point.x +
+          this.timeline.viewport.multiLineViewportOffset(this.canvas.clientWidth, "events");
+        const deltaX = point.x - previous.x;
+        if (deltaX !== 0) {
+          this.canvas.style.cursor = "grabbing";
+          this.timeline.viewport.panMultiLine(this.canvas.clientWidth, deltaX, "events");
+          this.timeline.changed();
+        }
+        return;
+      }
+      this.noiseMove(event, point);
+      return;
+    }
     this.timeline.gestures.cursorLineIndex = this.timeline.viewport.lineIndexAt(
       point.x,
       this.canvas.clientWidth,
@@ -563,7 +990,6 @@ export class EventInteraction implements EventInteractionHandle {
     this.timeline.gestures.eventCursor = point;
     this.timeline.gestures.clipboardPointer = point;
     this.timeline.gestures.hoverArea = "events";
-    const drag = this.drag;
     if (drag?.kind === "multi-pan" && drag.pointerId !== event.pointerId) {
       return;
     }
@@ -620,36 +1046,57 @@ export class EventInteraction implements EventInteractionHandle {
 
   /** Finish the active event drag and commit its selection or time shift. */
   up(event: PointerEvent): void {
+    if (event.type === "pointercancel" && this.noiseDrag) {
+      this.cancelNoiseDrag(event.pointerId);
+      this.timeline.changed();
+      return;
+    }
     const current = this.drag;
+    const session = this.timeline.getSession();
+    if (current?.kind === "multi-pan") {
+      if (current.pointerId !== undefined && current.pointerId !== event.pointerId) {
+        return;
+      }
+      const moved =
+        Math.hypot(current.current.x - current.start.x, current.current.y - current.start.y) > 2;
+      if (moved) {
+        this.lastNoiseClick = null;
+      }
+      this.drag = null;
+      this.canvas.releasePointerCapture?.(event.pointerId);
+      if (!moved && current.clearOnClick) {
+        if (session.noiseMode === "single" || session.noiseMode === "multi") {
+          if (session.noiseSelection.size > 0) {
+            session.noiseSelection.clear();
+            session.selectionMode = "none";
+            session.notify("selection");
+          }
+        } else {
+          // A pan that never moved is an empty-field click: it clears the selection
+          // instead of leaving the pre-pan selection untouched.
+          session.selection.clear();
+          if (session.multiLineActive && session.multiLineMode === "events") {
+            session.multiEventSelection.clear();
+          }
+          session.eventSelection.clear();
+          session.selectionMode = "none";
+          session.notifySelection();
+        }
+      }
+      this.canvas.style.cursor = "default";
+      this.timeline.changed();
+      return;
+    }
+    if (session.noiseMode === "single" || session.noiseMode === "multi") {
+      this.noiseUp(event, session);
+      return;
+    }
     if (!current) {
       // A plain click on empty space asks the preview surface which line is
       // under the pointer.
       if (event.button === 0 && !this.hit(this.timeline.viewport.point(event, this.canvas))) {
         this.timeline.gestures.previewPick?.(event);
       }
-      return;
-    }
-    if (current.kind === "multi-pan") {
-      if (current.pointerId !== undefined && current.pointerId !== event.pointerId) {
-        return;
-      }
-      const moved =
-        Math.hypot(current.current.x - current.start.x, current.current.y - current.start.y) > 2;
-      this.drag = null;
-      this.canvas.releasePointerCapture?.(event.pointerId);
-      if (!moved && current.clearOnClick) {
-        // A pan that never moved is an empty-field click: it clears the selection
-        // instead of leaving the pre-pan selection untouched.
-        const session = this.timeline.getSession();
-        session.selection.clear();
-        if (session.multiLineActive && session.multiLineMode === "events") {
-          session.multiEventSelection.clear();
-        }
-        session.eventSelection.clear();
-        session.selectionMode = "none";
-        session.notifySelection();
-      }
-      this.timeline.changed();
       return;
     }
     if (current.kind === "sweep") {
@@ -676,7 +1123,6 @@ export class EventInteraction implements EventInteractionHandle {
     const drag = current;
     const delta = this.beatDelta();
     this.drag = null;
-    const session = this.timeline.getSession();
     this.timeline.setPreviewChart(null);
     try {
       commitEventEdgeDrag(session, drag, delta);
@@ -691,6 +1137,15 @@ export class EventInteraction implements EventInteractionHandle {
 
   /** Draw the pending event placement preview. */
   draw(context: CanvasRenderingContext2D, width: number): void {
+    if (this.noisePending) {
+      drawNoisePendingPlacement(
+        this.timeline as unknown as Parameters<typeof drawNoisePendingPlacement>[0],
+        context,
+        this.noisePending,
+        width,
+      );
+      return;
+    }
     if (this.pending) {
       drawPendingEvent.call(this.timeline, context, this.pending, width);
     }

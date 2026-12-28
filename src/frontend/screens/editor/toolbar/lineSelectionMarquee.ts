@@ -60,6 +60,12 @@ export function resolveMarqueeFocusLine(
 /** Receives the final preview exactly once, on release. */
 export type MarqueeCommit = (preview: MarqueePreview) => void;
 
+/** Options controlling marquee selection invariants. */
+export interface MarqueeDragOptions {
+  /** Keep at least one item selected after a removal/toggle drag. Defaults to `true`. */
+  readonly keepNonEmpty?: boolean;
+}
+
 /** A drag that never writes to the committed selection before `finish`. */
 export interface MarqueeDrag {
   /** The operation selected by the pointer modifiers. */
@@ -95,8 +101,10 @@ export function createMarqueeDrag(
   anchor: number,
   commit: MarqueeCommit,
   modifiers?: ListSelectionModifiers,
+  options?: MarqueeDragOptions,
 ): MarqueeDrag {
   const base = new Set(committed);
+  const keepNonEmpty = options?.keepNonEmpty ?? true;
   // Keep the old no-options contract for callers outside the list surfaces;
   // current list callers always pass the pointer modifiers explicitly.
   const legacy = modifiers === undefined;
@@ -112,7 +120,7 @@ export function createMarqueeDrag(
   let closed = false;
   let current = legacy
     ? previewSelection(base, anchor, mode, [anchor], true)
-    : previewListSelection(base, anchor, mode, [anchor], true);
+    : previewListSelection(base, anchor, mode, [anchor], true, keepNonEmpty);
   return {
     mode,
     anchor,
@@ -121,7 +129,7 @@ export function createMarqueeDrag(
       if (!closed) {
         current = legacy
           ? previewSelection(base, anchor, mode, rows, forward)
-          : previewListSelection(base, anchor, mode, rows, forward);
+          : previewListSelection(base, anchor, mode, rows, forward, keepNonEmpty);
       }
       return current;
     },
@@ -217,6 +225,7 @@ function previewListSelection(
   mode: MarqueeMode,
   rows: readonly number[],
   forward: boolean,
+  keepNonEmpty = true,
 ): MarqueePreview {
   const touched = uniqueRows(rows);
   const affected = uniqueRows([anchor, ...touched]);
@@ -225,7 +234,7 @@ function previewListSelection(
     ctrlKey: mode === "toggle",
     shiftKey: mode === "add",
   };
-  const result = listSelectionAfterMarquee(order, committed, affected, modifiers, true);
+  const result = listSelectionAfterMarquee(order, committed, affected, modifiers, keepNonEmpty);
   const candidates = forward ? [...touched].reverse() : touched;
   const focus = candidates.find((index) => result.selection.includes(index)) ?? result.focus;
   return {

@@ -437,6 +437,11 @@
   line-height: var(--line-label);
 }
 
+.line-row.is-current,
+.line-row.is-current .line-list-index {
+  color: var(--accent);
+}
+
 .line-row.is-selected,
 .redux-app-root .line-row.is-selected {
   background: var(--line-selection-tint);
@@ -540,3 +545,5 @@
   margin: 0;
   color: var(--foreground-muted);
 }
+
+@import "./noiseAreaPanel.less";

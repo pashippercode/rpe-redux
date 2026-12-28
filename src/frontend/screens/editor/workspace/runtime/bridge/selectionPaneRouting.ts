@@ -57,12 +57,17 @@ export function selectionPaneSignature(session: EditorSession, eventLayerIndex: 
     session.multiLineSelection ?? new Map(),
     (a, b) => Number(a) - Number(b),
   );
-  return `${session.lineIndex}:${eventLayerIndex}|${session.focus}|${session.marqueeSelection}|${session.selectionMode}|${session.selectionRevision}|${[...session.selection].sort((a, b) => a - b).join(",")}|${[...session.eventSelection].sort().join(",")}|${multiNotes}|${multiEvents}`;
+  const noiseSelection = [...(session.noiseSelection ?? [])].sort().join(",");
+  return `${session.lineIndex}:${eventLayerIndex}|${session.focus}|${session.marqueeSelection}|${session.selectionMode}|${session.selectionRevision}|${[...session.selection].sort((a, b) => a - b).join(",")}|${[...session.eventSelection].sort().join(",")}|${multiNotes}|${multiEvents}|${noiseSelection}`;
 }
 
 /** Number of selected objects in the session's current focus. */
 function selectionCount(session: EditorSession): number {
   if (session.focus === "events") {
+    const noiseCount = session.noiseSelection?.size ?? 0;
+    if (noiseCount > 0) {
+      return noiseCount;
+    }
     return session.multiLineActive && session.multiLineMode === "events"
       ? Math.max(
           session.eventSelection.size,
@@ -91,12 +96,16 @@ export function resolveSelectionPane(
   let action: SelectionPaneAction = { kind: "none" };
   const curvePane = state.activePane === "curve-preview" || state.activePane === "curve";
   const pointerSelection = state.pointerSelection || session.marqueeSelection === session.focus;
+  const hasNoiseSelection = session.focus === "events" && (session.noiseSelection?.size ?? 0) > 0;
   if (curvePane && !(pointerSelection && count > 0)) {
     // Curve authoring keeps its inspector through anchor picking and stray
     // clicks; a pointer selection of real objects still replaces it.
     action = { kind: "none" };
   } else if (state.multiEditCommitting) {
     action = { kind: "sync-multi" };
+  } else if (hasNoiseSelection) {
+    // Single, multi, and mixed native noise selections always share the events inspector.
+    action = { kind: "activate-pane", name: "events" };
   } else if (
     state.trajectoryActive &&
     count !== 1 &&

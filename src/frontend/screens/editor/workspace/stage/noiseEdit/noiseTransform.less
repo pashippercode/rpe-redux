@@ -1,0 +1,430 @@
+// Noise area stage transform overlay: isolate the live preview, render the SVG
+// manipulation gizmo, and float the compact top dock and bottom scrub bar.
+// Interaction state and geometry live in the noise-edit stage components.
+
+// ------------------------------------------------------------ stage isolation
+
+.stage.noise-transform-active > :not(.preview-underlay):not(.noise-transform-overlay) {
+  display: none;
+}
+
+.stage.noise-transform-active > .preview-underlay {
+  z-index: var(--z-content-overlay);
+}
+
+.stage.noise-transform-active .free-camera-frame-clip {
+  display: block;
+}
+
+.noise-transform-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-content-overlay) + 2);
+  overflow: hidden;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: default;
+}
+
+.noise-transform-overlay[data-interaction="idle"] {
+  cursor: default;
+}
+
+.noise-transform-overlay[data-interaction="move"] {
+  cursor: move;
+}
+
+.noise-transform-overlay[data-interaction="camera"],
+.noise-transform-overlay[data-interaction="rotate"],
+.noise-transform-overlay[data-interaction="resize"] {
+  cursor: grabbing;
+}
+
+// ------------------------------------------------------------- SVG gizmo layer
+
+.noise-transform-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.noise-transform-body-hit {
+  fill: transparent;
+  pointer-events: auto;
+  cursor: move;
+}
+
+.noise-transform-outline-halo {
+  fill: none;
+  stroke: var(--shadow-color);
+  stroke-width: 3.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.noise-transform-outline {
+  fill: none;
+  stroke: var(--noise-area-swatch, var(--accent));
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.noise-transform-outline[data-invert="true"] {
+  stroke-dasharray: 6 4;
+}
+
+.noise-transform-outline[data-state="hidden"] {
+  stroke-dasharray: 3 4;
+  opacity: 0.7;
+}
+
+.noise-transform-snap-guide {
+  fill: none;
+  stroke: var(--accent-hover);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.noise-transform-center-cross {
+  fill: none;
+  stroke: var(--foreground);
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.noise-transform-center-dot {
+  fill: var(--surface-raised);
+  stroke: var(--noise-area-swatch, var(--accent));
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.noise-transform-rotate-stem {
+  fill: none;
+  stroke: var(--foreground);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.noise-transform-handle {
+  fill: var(--surface-raised);
+  stroke: var(--noise-area-swatch, var(--accent));
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+  pointer-events: auto;
+  transition:
+    fill 120ms ease,
+    stroke 120ms ease;
+}
+
+.noise-transform-handle:hover,
+.noise-transform-handle[data-active="true"] {
+  fill: var(--accent);
+  stroke: var(--on-accent);
+}
+
+.noise-transform-rotate-handle {
+  fill: var(--surface-raised);
+  stroke: var(--warning);
+  stroke-width: 1.75;
+  vector-effect: non-scaling-stroke;
+  pointer-events: auto;
+  cursor: grab;
+  transition:
+    fill 120ms ease,
+    stroke 120ms ease;
+}
+
+.noise-transform-rotate-handle:hover,
+.noise-transform-rotate-handle[data-active="true"] {
+  fill: var(--warning);
+  stroke: var(--on-accent);
+}
+
+.noise-transform-rotate-handle[data-active="true"] {
+  cursor: grabbing;
+}
+
+// --------------------------------------------------- status chip & hint ribbon
+
+.noise-transform-chip {
+  position: absolute;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--edge-emphasis);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface-raised) 92%, transparent);
+  color: var(--foreground);
+  font-size: var(--type-micro);
+  line-height: var(--line-label);
+  box-shadow: var(--shadow-overlay-tooltip);
+  pointer-events: none;
+  white-space: nowrap;
+  transform: translate(-50%, -100%);
+}
+
+.noise-transform-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--foreground-muted);
+}
+
+.noise-transform-state-dot[data-state="active"] {
+  background: var(--playing-indicator);
+}
+
+.noise-transform-state-dot[data-state="ready"] {
+  background: var(--warning);
+}
+
+.noise-transform-state-dot[data-state="disabled"] {
+  background: var(--foreground-muted);
+}
+
+.noise-transform-state-dot[data-state="hidden"] {
+  background: var(--danger);
+}
+
+.noise-transform-chip-metrics {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground-muted);
+}
+
+.noise-transform-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--space-7) + var(--space-4));
+  z-index: 3;
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface-sunken) 78%, transparent);
+  color: var(--foreground-muted);
+  font-size: var(--type-micro);
+  line-height: var(--line-label);
+  pointer-events: none;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+// ------------------------------------------------------------------ top dock
+
+.noise-transform-dock {
+  position: absolute;
+  top: var(--space-3);
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  max-width: calc(100% - var(--space-6));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--edge-emphasis);
+  border-radius: var(--radius-panel);
+  background: var(--surface-raised);
+  color: var(--foreground);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+  transform: translateX(-50%);
+}
+
+.noise-transform-dock-target {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 132px;
+  max-width: 220px;
+  flex: 0 1 180px;
+}
+
+.noise-transform-dock-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--edge-emphasis);
+  border-radius: 999px;
+  background: var(--noise-area-swatch, var(--accent));
+  flex: none;
+}
+
+.noise-transform-dock-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--edge-divider);
+  flex: none;
+}
+
+.noise-transform-dock-snap[aria-pressed="true"] {
+  background: var(--active-accent-fill);
+  color: var(--active-accent);
+  border-color: var(--active-accent);
+}
+
+.noise-transform-dock-mode {
+  flex: none;
+  white-space: nowrap;
+}
+
+.noise-transform-dock-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.noise-transform-dock-zoom-value {
+  font-family: var(--font-mono);
+  font-size: var(--type-micro);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground-muted);
+  min-width: 4ch;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.noise-transform-dock-exit {
+  flex: none;
+  white-space: nowrap;
+}
+
+// ------------------------------------------------------------- bottom scrub bar
+
+.noise-stage-scrub {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-3);
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: min(760px, calc(100% - var(--space-6)));
+  padding: var(--space-1) var(--space-2-5);
+  border: 1px solid var(--edge-emphasis);
+  border-radius: var(--radius-panel);
+  background: color-mix(in srgb, var(--surface-raised) 92%, transparent);
+  color: var(--foreground);
+  box-shadow: var(--shadow-panel);
+  pointer-events: auto;
+  transform: translateX(-50%);
+}
+
+.noise-stage-scrub-beat {
+  font-family: var(--font-mono);
+  font-size: var(--type-micro);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  white-space: nowrap;
+  min-width: 7ch;
+}
+
+.noise-stage-scrub-track {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  height: 22px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.noise-stage-scrub-rail {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  border: 1px solid var(--edge-divider);
+  border-radius: var(--radius-control);
+  background: var(--input-surface);
+}
+
+.noise-stage-scrub-lifetime {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+.noise-stage-scrub-ready {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warning) 85%, transparent) 0 3px,
+    color-mix(in srgb, var(--warning) 22%, transparent) 3px 6px
+  );
+}
+
+.noise-stage-scrub-interval {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--noise-area-swatch, var(--accent)) 82%, transparent);
+}
+
+.noise-stage-scrub-interval[data-invert="true"] {
+  background: color-mix(in srgb, var(--noise-area-swatch, var(--accent)) 36%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--noise-area-swatch, var(--accent)) 92%, transparent);
+}
+
+.noise-stage-scrub-playhead {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--playhead);
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.noise-stage-scrub-meta {
+  font-size: var(--type-micro);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground-muted);
+  white-space: nowrap;
+}
+
+// ----------------------------------------------------------------- narrow view
+
+@media (max-width: 720px) {
+  .noise-transform-dock {
+    gap: var(--space-1);
+    padding: var(--space-1) var(--space-1-5);
+    overflow-x: auto;
+  }
+
+  .noise-transform-dock-target {
+    min-width: 112px;
+    flex-basis: 140px;
+  }
+
+  .noise-transform-hint {
+    display: none;
+  }
+
+  .noise-stage-scrub {
+    gap: var(--space-1-5);
+    padding: var(--space-1) var(--space-2);
+  }
+}

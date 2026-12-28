@@ -1,0 +1,419 @@
+/** Unit tests for atomic `chart.blockAreaList` editing helpers. */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { EditorSession } from "../../../core/edit/session/session.ts";
+import {
+  blockAreaSelectionKey,
+  selectBlockArea,
+  selectedBlockAreaId,
+} from "../../../core/edit/noise/blockAreaSelection.ts";
+import {
+  addActiveInterval,
+  convertNoiseLineToBlockArea,
+  createBlockArea,
+  deleteBlockArea,
+  duplicateActiveInterval,
+  duplicateBlockArea,
+  removeActiveInterval,
+  repeatActiveInterval,
+  updateActiveInterval,
+  updateBlockAreaProps,
+} from "../../../core/edit/noise/blockAreaEdits.ts";
+import { createChart, createLine } from "../../../core/global/chart/chart.ts";
+import { BLOCK_AREA_EVENT_TRACKS } from "../../../core/global/chart/noise/blockArea.ts";
+import { DEFAULT_NOISE_READY_FLASH } from "../../../core/global/chart/noise/blockAreaFactory.ts";
+import {
+  NOISE_LINE_FIELD,
+  noiseLineSettings,
+  setNoiseLineMode,
+} from "../../../core/global/chart/noise/noiseLine.ts";
+import { isChartObjectId } from "../../../core/global/chart/identity.ts";
+
+function makeSession(overrides = {}) {
+  const chart = { ...createChart(), ...overrides };
+  return new EditorSession(chart);
+}
+
+test("createBlockArea appends a default area, selects it, and undoes in one step", () => {
+  selectBlockArea(null);
+  const session = makeSession();
+  const beforeChart = session.chart;
+
+  const created = createBlockArea(session, {
+    name: "Intro",
+    color: "#33AAFF",
+    isInvert: true,
+    appearTime: [2, 0, 1],
+    disappearTime: [12, 0, 1],
+    bottomLeft: { x: -100, y: -60 },
+    topRight: { x: 100, y: 60 },
+    activeIntervals: [{ startTime: [2, 0, 1], endTime: [4, 0, 1], readyFlash: 0.25, noteTag: "a" }],
+  });
+
+  assert.equal(created.ok, true);
+  assert.equal(created.index, 0);
+  assert.ok(isChartObjectId(created.id));
+  assert.equal(beforeChart.blockAreaList, undefined);
+  assert.equal(session.chart.blockAreaList?.length, 1);
+  assert.equal(selectedBlockAreaId.get(), created.id);
+  assert.equal(created.area?.Name, "Intro");
+  assert.equal(created.area?.color, "#33AAFF");
+  assert.equal(created.area?.isInvert, true);
+  assert.deepEqual(created.area?.bottomLeft, { x: -100, y: -60 });
+  assert.deepEqual(created.area?.topRight, { x: 100, y: 60 });
+  assert.equal(created.area?.activeIntervals[0]?.noteTag, "a");
+
+  const invalidColor = createBlockArea(session, { color: "not-a-color" });
+  assert.equal(invalidColor.ok, false);
+  assert.equal(invalidColor.error, "invalid_color");
+
+  const invalidRange = createBlockArea(session, {
+    appearTime: [8, 0, 1],
+    disappearTime: [4, 0, 1],
+  });
+  assert.equal(invalidRange.ok, false);
+  assert.equal(invalidRange.error, "invalid_time_range");
+
+  assert.equal(session.travel("undo"), true);
+  assert.equal(session.chart.blockAreaList, undefined);
+});
+
+test("duplicateBlockArea deep-clones unknown fields, advanced event fields, and assigns fresh IDs", () => {
+  selectBlockArea(null);
+  const session = makeSession();
+  const created = createBlockArea(session, { name: "Source" });
+  assert.equal(created.ok, true);
+
+  const source = structuredClone(session.chart.blockAreaList[0]);
+  source.customMeta = { layer: "fx" };
+  source.moveXEvents[0].anchor = { x: 12, y: -8 };
+  source.moveXEvents[0].transformStart = 0.2;
+  source.moveXEvents[0].transformEnd = 0.8;
+  source.moveXEvents[0].transformStep = true;
+  session.commitChart("seed metadata", { ...session.chart, blockAreaList: [source] });
+  const originalIds = new Set([
+    source.id,
+    ...BLOCK_AREA_EVENT_TRACKS.flatMap((track) => source[track].map((event) => event.id)),
+  ]);
+
+  const duplicated = duplicateBlockArea(session, source.id);
+  assert.equal(duplicated.ok, true);
+  assert.equal(duplicated.index, 1);
+  assert.notEqual(duplicated.id, source.id);
+  assert.equal(selectedBlockAreaId.get(), duplicated.id);
+  assert.deepEqual(duplicated.area?.customMeta, { layer: "fx" });
+  assert.deepEqual(duplicated.area?.moveXEvents[0]?.anchor, { x: 12, y: -8 });
+  assert.equal(duplicated.area?.moveXEvents[0]?.transformStart, 0.2);
+  assert.equal(duplicated.area?.moveXEvents[0]?.transformEnd, 0.8);
+  assert.equal(duplicated.area?.moveXEvents[0]?.transformStep, true);
+  assert.notEqual(duplicated.area?.customMeta, source.customMeta);
+
+  for (const track of BLOCK_AREA_EVENT_TRACKS) {
+    const event = duplicated.area[track][0];
+    assert.ok(isChartObjectId(event.id));
+    assert.equal(originalIds.has(event.id), false);
+  }
+
+  assert.equal(session.travel("undo"), true);
+  assert.equal(session.chart.blockAreaList?.length, 1);
+});
+
+test("deleteBlockArea updates selection to neighbour or clears when empty", () => {
+  selectBlockArea(null);
+  const session = makeSession();
+  const first = createBlockArea(session, { name: "A" });
+  const second = createBlockArea(session, { name: "B" });
+  const third = createBlockArea(session, { name: "C" });
+  assert.equal(selectedBlockAreaId.get(), third.id);
+
+  assert.equal(deleteBlockArea(session, third.id), true);
+  assert.equal(session.chart.blockAreaList?.length, 2);
+  assert.equal(selectedBlockAreaId.get(), second.id);
+
+  assert.equal(deleteBlockArea(session, first.id), true);
+  assert.equal(session.chart.blockAreaList?.length, 1);
+  assert.equal(selectedBlockAreaId.get(), second.id);
+
+  assert.equal(deleteBlockArea(session, second.id), true);
+  assert.equal(session.chart.blockAreaList?.length, 0);
+  assert.equal(selectedBlockAreaId.get(), null);
+
+  assert.equal(deleteBlockArea(session, "missing"), false);
+  assert.equal(session.travel("undo"), true);
+  assert.equal(session.chart.blockAreaList?.length, 1);
+});
+
+test("updateBlockAreaProps validates inputs, clears color, and keeps unknown and advanced fields", () => {
+  const session = makeSession();
+  const created = createBlockArea(session, {
+    name: "Old",
+    color: [255, 100, 50],
+    appearTime: [1, 0, 1],
+    disappearTime: [10, 0, 1],
+  });
+  const seeded = structuredClone(session.chart.blockAreaList[0]);
+  seeded.extraFlag = "keep-me";
+  seeded.rotateEvents[0].anchor = { x: 5, y: 6 };
+  seeded.rotateEvents[0].transformStart = 0.5;
+  session.commitChart("seed", { ...session.chart, blockAreaList: [seeded] });
+
+  const badTime = updateBlockAreaProps(session, created.id, {
+    appearTime: [12, 0, 1],
+    disappearTime: [4, 0, 1],
+  });
+  assert.equal(badTime.ok, false);
+  assert.equal(badTime.error, "invalid_time_range");
+
+  const negativeTime = updateBlockAreaProps(session, created.id, {
+    appearTime: [-1, 0, 1],
+  });
+  assert.equal(negativeTime.ok, false);
+  assert.equal(negativeTime.error, "invalid_beat");
+
+  const badColor = updateBlockAreaProps(session, created.id, { color: "rgb(1,2,3)" });
+  assert.equal(badColor.ok, false);
+  assert.equal(badColor.error, "invalid_color");
+
+  const badPoint = updateBlockAreaProps(session, created.id, {
+    bottomLeft: { x: Number.NaN, y: 0 },
+  });
+  assert.equal(badPoint.ok, false);
+  assert.equal(badPoint.error, "invalid_point");
+
+  const updated = updateBlockAreaProps(session, created.id, {
+    Name: "New",
+    color: null,
+    isInvert: true,
+    appearTime: [2, 0, 1],
+    disappearTime: [20, 0, 1],
+    bottomLeft: { x: -200, y: -120 },
+    topRight: { x: 200, y: 120 },
+  });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.area?.Name, "New");
+  assert.equal(Object.hasOwn(updated.area, "color"), false);
+  assert.equal(updated.area?.isInvert, true);
+  assert.deepEqual(updated.area?.appearTime, [2, 0, 1]);
+  assert.deepEqual(updated.area?.disappearTime, [20, 0, 1]);
+  assert.equal(updated.area?.extraFlag, "keep-me");
+  assert.deepEqual(updated.area?.rotateEvents[0]?.anchor, { x: 5, y: 6 });
+  assert.equal(updated.area?.rotateEvents[0]?.transformStart, 0.5);
+
+  assert.equal(session.travel("undo"), true);
+  assert.equal(session.chart.blockAreaList[0].Name, "Old");
+  assert.deepEqual(session.chart.blockAreaList[0].color, [255, 100, 50]);
+});
+
+test("interval helpers add, duplicate, repeat, update, remove with undo and preserve extras", () => {
+  const session = makeSession();
+  const created = createBlockArea(session, {
+    appearTime: [2, 0, 1],
+    disappearTime: [32, 0, 1],
+  });
+  const id = created.id;
+
+  const missingBase = repeatActiveInterval(session, id, { count: 2, stepBeats: 2 });
+  assert.equal(missingBase.ok, false);
+  assert.equal(missingBase.error, "missing_base_interval");
+
+  // Default start uses max(appearTime, currentBeat), default end is start + 4, readyFlash is 0.5.
+  const addedDefault = addActiveInterval(session, id, undefined, { currentBeat: 1 });
+  assert.equal(addedDefault.ok, true);
+  assert.deepEqual(addedDefault.area?.activeIntervals[0], {
+    startTime: [2, 0, 1],
+    endTime: [6, 0, 1],
+    readyFlash: DEFAULT_NOISE_READY_FLASH,
+  });
+
+  // Explicit duplicate interval is allowed without merging and keeps extra fields.
+  const addedCustom = addActiveInterval(session, id, {
+    startTime: [2, 0, 1],
+    endTime: [3, 0, 1],
+    readyFlash: false,
+    tag: "pulse",
+  });
+  assert.equal(addedCustom.ok, true);
+  assert.equal(addedCustom.area?.activeIntervals.length, 2);
+  assert.equal(addedCustom.area?.activeIntervals[1]?.tag, "pulse");
+
+  const dup = duplicateActiveInterval(session, id, 1);
+  assert.equal(dup.ok, true);
+  assert.equal(dup.addedCount, 1);
+  assert.deepEqual(dup.area?.activeIntervals[2], {
+    startTime: [3, 0, 1],
+    endTime: [4, 0, 1],
+    readyFlash: false,
+    tag: "pulse",
+  });
+
+  const repeated = repeatActiveInterval(session, id, {
+    intervalIndex: 1,
+    count: 3,
+    stepBeats: [1, 1, 2],
+  });
+  assert.equal(repeated.ok, true);
+  assert.equal(repeated.addedCount, 3);
+  assert.deepEqual(
+    repeated.area?.activeIntervals.slice(2, 5).map((item) => [item.startTime, item.endTime]),
+    [
+      [
+        [3, 1, 2],
+        [4, 1, 2],
+      ],
+      [
+        [5, 0, 1],
+        [6, 0, 1],
+      ],
+      [
+        [6, 1, 2],
+        [7, 1, 2],
+      ],
+    ],
+  );
+  assert.equal(repeated.area?.activeIntervals[2]?.readyFlash, false);
+  assert.equal(repeated.area?.activeIntervals[2]?.tag, "pulse");
+
+  // Single undo reverts the entire repeat batch.
+  assert.equal(session.travel("undo"), true);
+  assert.equal(session.chart.blockAreaList[0].activeIntervals.length, 3);
+
+  const patched = updateActiveInterval(session, id, 1, {
+    startTime: [2, 1, 2],
+    endTime: [4, 0, 1],
+    readyFlash: 0.2,
+  });
+  assert.equal(patched.ok, true);
+  assert.deepEqual(patched.area?.activeIntervals[1], {
+    startTime: [2, 1, 2],
+    endTime: [4, 0, 1],
+    readyFlash: 0.2,
+    tag: "pulse",
+  });
+
+  const clearedFlash = updateActiveInterval(session, id, 1, { readyFlash: undefined });
+  assert.equal(clearedFlash.ok, true);
+  assert.equal(Object.hasOwn(clearedFlash.area?.activeIntervals[1], "readyFlash"), false);
+  assert.equal(clearedFlash.area?.activeIntervals[1]?.tag, "pulse");
+
+  const removed = removeActiveInterval(session, id, 1);
+  assert.equal(removed.ok, true);
+  assert.equal(removed.area?.activeIntervals.length, 2);
+
+  assert.equal(session.travel("undo"), true);
+  assert.equal(session.chart.blockAreaList[0].activeIntervals.length, 3);
+});
+
+test("convertNoiseLineToBlockArea converts, preserves parent indices by default, and undoes cleanly", () => {
+  selectBlockArea(null);
+  const rawNoise = setNoiseLineMode(
+    {
+      ...createLine("Legacy Noise"),
+      eventLayers: [
+        {
+          moveXEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 10, end: 50 }],
+          moveYEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 0, end: 20 }],
+          rotateEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 0, end: 45 }],
+        },
+      ],
+      extended: {
+        scaleXEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 200, end: 260 }],
+        scaleYEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 100, end: 140 }],
+      },
+    },
+    "inverted",
+    true,
+  );
+  const child = { ...createLine("Child"), father: 0 };
+  const session = makeSession({ judgeLineList: [rawNoise, child] });
+
+  const notNoise = convertNoiseLineToBlockArea(session, 1);
+  assert.equal(notNoise.ok, false);
+  assert.equal(notNoise.error, "not_noise_line");
+
+  const converted = convertNoiseLineToBlockArea(session, 0, { removeSourceLine: true });
+  assert.equal(converted.ok, true);
+  assert.equal(converted.index, 0);
+  assert.ok(isChartObjectId(converted.id));
+  assert.equal(selectedBlockAreaId.get(), blockAreaSelectionKey(converted.area, 0));
+  assert.equal(converted.area?.Name, "Legacy Noise");
+  assert.equal(converted.area?.isInvert, true);
+  assert.equal(session.chart.judgeLineList?.length, 2);
+  assert.equal(Object.hasOwn(session.chart.judgeLineList[0], NOISE_LINE_FIELD), false);
+  assert.equal(session.chart.judgeLineList[0].eventLayers[0].alphaEvents[0].start, 0);
+  assert.equal(session.chart.judgeLineList[0].eventLayers[0].alphaEvents[0].end, 0);
+  for (const track of BLOCK_AREA_EVENT_TRACKS) {
+    for (const event of converted.area[track]) {
+      assert.ok(isChartObjectId(event.id));
+    }
+  }
+
+  assert.equal(session.travel("undo"), true);
+  assert.equal(session.chart.blockAreaList, undefined);
+  assert.equal(noiseLineSettings(session.chart.judgeLineList[0])?.invert, true);
+});
+
+test("convertNoiseLineToBlockArea removes orphan source line and remaps father indices when requested", () => {
+  const orphanNoise = setNoiseLineMode(
+    {
+      ...createLine("Orphan"),
+      eventLayers: [],
+    },
+    "normal",
+    true,
+  );
+  const parent = createLine("Parent");
+  const child = { ...createLine("Child"), father: 1 };
+  const session = makeSession({
+    judgeLineList: [orphanNoise, parent, child],
+    effects: [{ startTime: [0, 0, 1], endTime: [1, 0, 1], line: 1 }],
+  });
+
+  const converted = convertNoiseLineToBlockArea(session, 0, { removeSourceLine: true });
+  assert.equal(converted.ok, true);
+  assert.equal(session.chart.judgeLineList?.length, 2);
+  assert.equal(session.chart.judgeLineList[0].Name, "Parent");
+  assert.equal(session.chart.judgeLineList[1].father, 0);
+  assert.equal(session.chart.effects[0].line, 0);
+  assert.equal(session.chart.blockAreaList?.length, 1);
+});
+
+test("convertNoiseLineToBlockArea falls back to baking for complex parent motion", () => {
+  const parent = {
+    ...createLine("Moving Parent"),
+    eventLayers: [
+      {
+        moveXEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 0, end: 120 }],
+        moveYEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 0, end: 0 }],
+        rotateEvents: [
+          {
+            startTime: [0, 0, 1],
+            endTime: [2, 0, 1],
+            start: 0,
+            end: 90,
+            easingType: 2,
+          },
+        ],
+      },
+    ],
+  };
+  const noiseChild = setNoiseLineMode(
+    {
+      ...createLine("Baked Child"),
+      father: 0,
+      rotateWithFather: true,
+      eventLayers: [],
+      extended: {
+        scaleXEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 100, end: 100 }],
+        scaleYEvents: [{ startTime: [0, 0, 1], endTime: [2, 0, 1], start: 100, end: 100 }],
+      },
+    },
+    "normal",
+    true,
+  );
+  const session = makeSession({ judgeLineList: [parent, noiseChild] });
+
+  const converted = convertNoiseLineToBlockArea(session, 1);
+  assert.equal(converted.ok, true);
+  assert.ok((converted.area?.moveXEvents.length ?? 0) > 0);
+  assert.equal(Object.hasOwn(session.chart.judgeLineList[1], NOISE_LINE_FIELD), false);
+});

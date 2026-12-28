@@ -5,6 +5,7 @@
  * The arithmetic itself stays in core timeline coordinates; these functions extend a
  * viewport receiver.
  */
+import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
 import * as coreGeometry from "../../../../../../core/edit/timeline/timelineCoordinates.ts";
 import { beatValue, toBeat, type Beat } from "../../../../../../core/global/chart/timing/beat.ts";
 import {
@@ -136,7 +137,7 @@ export function verticalForLine(
   beat: number,
   lineIndex: number,
   height: number = this.viewHeight(),
-  area: TimelineArea = this.getSession().multiLineMode,
+  area: TimelineArea = multiLineTimelineArea(this.getSession().multiLineMode),
 ): number {
   return verticalAt(this, beat, this.factorForLine(lineIndex), height, area);
 }
@@ -146,14 +147,17 @@ export function beatRangeForLine(
   this: TimelineViewportReceiver,
   lineIndex: number,
   height: number = this.viewHeight(),
-  area: TimelineArea = this.getSession().multiLineMode,
+  area: TimelineArea = multiLineTimelineArea(this.getSession().multiLineMode),
 ): [number, number] {
   return beatRangeAt(this, this.factorForLine(lineIndex), height, area);
 }
 
-/** Number of panels the area shows, at least one. */
+/** Number of panels the area shows; noise multi-line may report zero when no areas exist. */
 export function panelCount(this: TimelineViewportReceiver, area: TimelineArea = "notes"): number {
   const session = this.getSession();
+  if (area === "events" && session.isMultiLineNoise) {
+    return session.targetNoiseIndices.length;
+  }
   if (session.notesMode === "single" && session.eventsMode === "single") {
     return 1;
   }
@@ -319,7 +323,10 @@ export function timeAt(this: TimelineViewportReceiver, vertical: number): number
   return coreGeometry.timeAt(
     vertical,
     this.viewHeight(),
-    { ...this.scaleConfig(), scale: this.scaleForArea(this.getSession().multiLineMode) },
+    {
+      ...this.scaleConfig(),
+      scale: this.scaleForArea(multiLineTimelineArea(this.getSession().multiLineMode)),
+    },
     this.tempo,
   );
 }
@@ -329,7 +336,10 @@ export function beatAt(this: TimelineViewportReceiver, vertical: number): number
   return coreGeometry.beatAt(
     vertical,
     this.viewHeight(),
-    { ...this.scaleConfig(), scale: this.scaleForArea(this.getSession().multiLineMode) },
+    {
+      ...this.scaleConfig(),
+      scale: this.scaleForArea(multiLineTimelineArea(this.getSession().multiLineMode)),
+    },
     this.tempo,
   );
 }
@@ -339,7 +349,7 @@ export function snappedBeatTriple(this: TimelineViewportReceiver, vertical: numb
   const height = this.viewHeight();
   const scale = {
     ...this.scaleConfig(),
-    scale: this.scaleForArea(this.getSession().multiLineMode),
+    scale: this.scaleForArea(multiLineTimelineArea(this.getSession().multiLineMode)),
   };
   return this.snapY
     ? coreGeometry.snappedBeatTriple(vertical, height, scale, this.division, this.tempo)
@@ -360,7 +370,10 @@ export function vertical(
   return coreGeometry.verticalAtBeat(
     beat,
     height,
-    { ...this.scaleConfig(), scale: this.scaleForArea(this.getSession().multiLineMode) },
+    {
+      ...this.scaleConfig(),
+      scale: this.scaleForArea(multiLineTimelineArea(this.getSession().multiLineMode)),
+    },
     this.tempo,
   );
 }

@@ -240,7 +240,12 @@ export async function runEditorKeyboardAction(
     if (action === "placement.cancel") {
       timeline.cancelPlacement();
     } else if (action === "selection.clear") {
-      if (clearSelection(session)) {
+      let cleared = clearSelection(session);
+      if (session.noiseSelection.size > 0) {
+        session.noiseSelection.clear();
+        cleared = true;
+      }
+      if (cleared) {
         session.notify();
       }
     } else if (PAGE_KEYS[action]) {
@@ -387,7 +392,18 @@ export async function runEditorKeyboardAction(
         deps.openMultiLinePanel();
       }
     } else if (action === "workspace.multiLine.switchMode" && session.multiLineActive) {
-      session.setMultiLineMode(session.multiLineMode === "events" ? "notes" : "events");
+      const hasNoiseAreas = (session.chart.blockAreaList?.length ?? 0) > 0;
+      if (hasNoiseAreas) {
+        const next =
+          session.multiLineMode === "notes"
+            ? "events"
+            : session.multiLineMode === "events"
+              ? "noise"
+              : "notes";
+        session.setMultiLineMode(next);
+      } else {
+        session.setMultiLineMode(session.multiLineMode === "events" ? "notes" : "events");
+      }
     } else if (
       action === "event.trajectory.capture.begin" ||
       action === "event.trajectory.capture.end"
@@ -406,7 +422,11 @@ export async function runEditorKeyboardAction(
     } else if (action === "editor.curve.quickPick") {
       handled = timeline.quickPickAtCursor();
     } else if (action === "edit.delete") {
-      deps.deleteSelection();
+      if (session.noiseSelection.size > 0 && session.deleteNoiseSelection()) {
+        // Noise timeline deletion committed in one undo step.
+      } else {
+        deps.deleteSelection();
+      }
     } else if (action === "navigation.line.previous" || action === "navigation.line.next") {
       deps.stepLine(action === "navigation.line.previous" ? -1 : 1);
     } else if (

@@ -24,10 +24,22 @@ import { useAnchoredPopover } from "../../../../design/patterns/useAnchoredPopov
 import { usePresence } from "../../../../design/patterns/usePresence.ts";
 import { useTranslation } from "../../../../i18n/react.ts";
 import { values } from "../../../../core/state/values.ts";
-import type { EditorLineOption } from "../../../../core/edit/state/publishedValues.ts";
+import type {
+  EditorLineOption,
+  EditorNoiseOption,
+} from "../../../../core/edit/state/publishedValues.ts";
+import {
+  clearBlockAreaSelection,
+  selectBlockArea,
+  selectedBlockAreaId,
+} from "../../../../core/edit/noise/blockAreaSelection.ts";
 import { readTimelineNoteMarqueeColors } from "../canvas/palette.ts";
 import { setSelectedLineIndices } from "../../global/sections/lines/lineSelectionMode.ts";
 import { LineSelectionFolder } from "../lineSelection/LineSelectionFolder.tsx";
+import {
+  NoiseSelectionFolder,
+  type NoiseSelectionItem,
+} from "../lineSelection/NoiseSelectionFolder.tsx";
 import { groupLineEntries, type LineGroupEntries } from "../lineSelection/lineGroupEntries.ts";
 import {
   setLineSelectionCollapsedFolders,
@@ -36,17 +48,23 @@ import {
 import { useListMarquee } from "../lineSelection/useListMarquee.ts";
 import { toggleGroupSelection } from "./lineSelectionGroupSelection.ts";
 import { lineBarSelectionAfterClick } from "../multiLine/multiLineLineBar.ts";
+import { viewControls } from "../workspace/runtime/commands/viewControls.ts";
 import {
   addGroupSelection,
   addLineSelection,
+  addNoiseSelection,
+  isNoiseSelectionToken,
   resolveLineSelection,
+  resolveNoiseSelection,
   subtractLineSelection,
+  subtractNoiseSelection,
   tokensForSelection,
   tokensFromLines,
+  tokensFromNoiseIndices,
   type LineSelectionGroup,
   type LineSelectionToken,
 } from "../../../../core/edit/state/lineSelectionTokens.ts";
-import { resolveMarqueeFocusLine } from "./lineSelectionMarquee.ts";
+import { resolveMarqueeFocusLine, type MarqueePreview } from "./lineSelectionMarquee.ts";
 import type {
   ListSelectionModifiers,
   ListSelectionState,
@@ -60,6 +78,8 @@ const EMPTY_OPTIONS: readonly EditorLineOption[] = Object.freeze([]);
 const EMPTY_GROUP_NAMES: readonly string[] = Object.freeze([]);
 const EMPTY_SELECTION: readonly number[] = Object.freeze([]);
 const EMPTY_TOKENS: readonly LineSelectionToken[] = Object.freeze([]);
+const EMPTY_NOISE_OPTIONS: readonly EditorNoiseOption[] = Object.freeze([]);
+const NOISE_FOLDER_FOLD_KEY = "__noise_areas__";
 const LINE_SELECTION_POPOVER_DURATION = 180;
 
 /** Toolbar judge-line selector with folders, shift-toggle, and marquee selection. */
@@ -78,8 +98,10 @@ export function LineSelectionPicker({
   const popup = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<number, HTMLElement>());
+  const noiseRowRefs = useRef(new Map<number, HTMLElement>());
   const initialScrollIndex = useRef<number | null>(null);
   const selectionStateRef = useRef<ListSelectionState<number> | null>(null);
+  const noiseAnchorRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
   const presence = usePresence(open, LINE_SELECTION_POPOVER_DURATION);
   const [uiScale, setUiScale] = useState("1");
@@ -104,6 +126,37 @@ export function LineSelectionPicker({
     () => values.byId.get<readonly LineSelectionToken[]>("editor.lineTokens") ?? EMPTY_TOKENS,
     () => values.byId.get<readonly LineSelectionToken[]>("editor.lineTokens") ?? EMPTY_TOKENS,
   );
+  const noiseOptions = useSyncExternalStore(
+    (listener) => values.byId.subscribe("editor.noiseOptions", listener),
+    () =>
+      values.byId.get<readonly EditorNoiseOption[]>("editor.noiseOptions") ?? EMPTY_NOISE_OPTIONS,
+    () =>
+      values.byId.get<readonly EditorNoiseOption[]>("editor.noiseOptions") ?? EMPTY_NOISE_OPTIONS,
+  );
+  const noiseSelection = useSyncExternalStore(
+    (listener) => values.byId.subscribe("editor.multiLineNoiseIndices", listener),
+    () => values.byId.get<readonly number[]>("editor.multiLineNoiseIndices") ?? EMPTY_SELECTION,
+    () => values.byId.get<readonly number[]>("editor.multiLineNoiseIndices") ?? EMPTY_SELECTION,
+  );
+  const activeNoiseKey = useSyncExternalStore(
+    selectedBlockAreaId.subscribe,
+    selectedBlockAreaId.get,
+    selectedBlockAreaId.get,
+  );
+  const currentNoiseIndex = useMemo(() => {
+    if (!activeNoiseKey) {
+      return null;
+    }
+    const found = noiseOptions.find((option) => option.key === activeNoiseKey);
+    return found ? found.index : null;
+  }, [activeNoiseKey, noiseOptions]);
+  const selectedNoiseSet = useMemo(() => {
+    const next = new Set(noiseSelection);
+    if (!next.size && currentNoiseIndex !== null) {
+      next.add(currentNoiseIndex);
+    }
+    return next;
+  }, [currentNoiseIndex, noiseSelection]);
   const current = Number(
     useSyncExternalStore(
       (listener) => values.byId.subscribe("editor.line", listener),
@@ -122,9 +175,19 @@ export function LineSelectionPicker({
   useEffect(() => {
     selectionRef.current = selectedSet;
   }, [selectedSet]);
+  const noiseSelectionRef = useRef(selectedNoiseSet);
+  useEffect(() => {
+    noiseSelectionRef.current = selectedNoiseSet;
+  }, [selectedNoiseSet]);
 
-  const marquee = useListMarquee({ containerRef: list, rowRefs });
-  const { rect: marqueeRect, preview: marqueePreview, touched: marqueeTouched } = marquee;
+  const marquee = useListMarquee({ containerRef: list, rowRefs, noiseRowRefs });
+  const {
+    rect: marqueeRect,
+    preview: marqueePreview,
+    touched: marqueeTouched,
+    noisePreview: marqueeNoisePreview,
+    noiseTouched: marqueeNoiseTouched,
+  } = marquee;
 
   const groups = useMemo(() => groupLineEntries(options, groupNames), [groupNames, options]);
   const available = useMemo(() => options.map((option) => option.index), [options]);
@@ -229,10 +292,68 @@ export function LineSelectionPicker({
       : tokensFromLines(safe);
     const focused = safe.includes(requested) ? requested : (safe[0] ?? currentNow);
     selectionRef.current = new Set(safe);
+    // Switching back to judge lines leaves single-noise timeline view cleanly.
+    clearBlockAreaSelection();
     // Tokens first so the selection subscriber reads the authored expression.
     values.byId.set<readonly LineSelectionToken[]>("editor.lineTokens", safeTokens);
     setSelectedLineIndices(safe);
     values.byId.set<string>("editor.line", String(focused));
+  };
+
+  /** Open one noise area's 6-track timeline, or multi-select with Ctrl/Shift. */
+  const pickNoise = (item: NoiseSelectionItem, modifiers: RowKeys) => {
+    const isToggle = Boolean(modifiers.ctrlKey || modifiers.metaKey);
+    const isRange = Boolean(modifiers.shiftKey);
+    if (!isToggle && !isRange) {
+      noiseAnchorRef.current = item.index;
+      viewControls.setMultiLineNoiseSelection([], { tokens: [] });
+      viewControls.openNoiseTimeline(item.key, { multiLine: false });
+      marquee.stop();
+      setOpen(false);
+      return;
+    }
+    const availableNoise = noiseOptions.map((option) => option.index);
+    const currentSet = new Set(noiseSelection);
+    if (isRange) {
+      const anchor = noiseAnchorRef.current ?? currentNoiseIndex ?? item.index;
+      const start = Math.min(anchor, item.index);
+      const end = Math.max(anchor, item.index);
+      const next = availableNoise.filter((index) => index >= start && index <= end);
+      viewControls.setMultiLineNoiseSelection(next, {
+        tokens: tokensFromNoiseIndices(next),
+        enable: next.length > 0,
+      });
+      return;
+    }
+    if (currentSet.has(item.index)) {
+      currentSet.delete(item.index);
+    } else {
+      currentSet.add(item.index);
+    }
+    noiseAnchorRef.current = item.index;
+    const next = availableNoise.filter((index) => currentSet.has(index));
+    viewControls.setMultiLineNoiseSelection(next, {
+      tokens: tokensFromNoiseIndices(next),
+      enable: next.length > 0,
+    });
+  };
+
+  /** Ctrl-click on the noise folder header: select all noise areas or clear filter. */
+  const toggleSelectAllNoise = () => {
+    const allIndices = noiseOptions.map((option) => option.index);
+    if (!allIndices.length) {
+      return;
+    }
+    const allPicked = allIndices.every((index) => noiseSelection.includes(index));
+    if (allPicked) {
+      viewControls.setMultiLineNoiseSelection([], { tokens: [] });
+      clearBlockAreaSelection();
+      return;
+    }
+    viewControls.setMultiLineNoiseSelection(allIndices, {
+      tokens: [{ kind: "noiseAll" }],
+      enable: true,
+    });
   };
 
   /** Apply one pointer click using plain, Ctrl/Cmd, and Shift list semantics. */
@@ -308,45 +429,98 @@ export function LineSelectionPicker({
     applySelection(new Set(safe), result.focus, safeTokens);
   };
 
-  const beginMarquee = (event: ReactPointerEvent<HTMLElement>, index: number) => {
-    marquee.begin(event, index, selectionRef.current, {
-      onPreview: (preview, modifiers) => {
-        const baseTokens = tokensForSelection(
-          tokens,
-          [...selectionRef.current],
-          available,
-          selectionGroups,
-        );
-        const nextTokens =
-          preview.mode === "add"
-            ? addLineSelection(baseTokens, preview.lines, available, selectionGroups)
-            : preview.mode === "remove"
-              ? subtractLineSelection(baseTokens, preview.lines, available, selectionGroups)
-              : tokensFromLines([...preview.selection]);
-        const resolved = resolveLineSelection(nextTokens, available, selectionGroups);
-        const safe = resolved.length ? resolved : [preview.focus];
-        const safeTokens = resolved.length ? nextTokens : tokensFromLines(safe);
-        const currentNow = Number(values.byId.get<string>("editor.line") ?? preview.focus);
-        const state =
-          selectionStateRef.current ??
-          ({
-            selection: [...selectionRef.current],
-            firstLine: currentNow,
-            focus: currentNow,
-          } satisfies ListSelectionState<number>);
-        const firstLine = modifiers.shiftKey
-          ? resolveMarqueeFocusLine(currentNow, preview.lines, currentNow)
-          : (safe[0] ?? state.firstLine ?? state.focus ?? currentNow);
-        const focused = modifiers.shiftKey ? firstLine : (state.focus ?? currentNow);
-        selectionStateRef.current = {
-          selection: safe,
-          firstLine,
-          focus: focused,
-        };
-        applySelection(new Set(safe), focused, safeTokens);
-      },
-      onClick: pick,
+  const applyNoiseMarquee = (
+    preview: MarqueePreview,
+    _modifiers: RowKeys,
+    context?: { readonly crossKind: boolean },
+  ) => {
+    const availableNoise = noiseOptions.map((option) => option.index);
+    const baseTokens = tokensFromNoiseIndices([...noiseSelectionRef.current]);
+    const nextTokens =
+      preview.mode === "add"
+        ? addNoiseSelection(baseTokens, preview.lines, availableNoise).filter(isNoiseSelectionToken)
+        : preview.mode === "remove"
+          ? subtractNoiseSelection(baseTokens, preview.lines, availableNoise).filter(
+              isNoiseSelectionToken,
+            )
+          : tokensFromNoiseIndices(availableNoise.filter((index) => preview.selection.has(index)));
+    const nextIndices = resolveNoiseSelection(nextTokens, availableNoise);
+    noiseSelectionRef.current = new Set(nextIndices);
+    const currentMode = values.byId.get<string>("editor.multiLineMode") ?? "notes";
+    const enableNoise = nextIndices.length > 0 && (!context?.crossKind || currentMode === "noise");
+    if (enableNoise && nextIndices.length === 1) {
+      const target = noiseOptions.find((option) => option.index === nextIndices[0]);
+      if (target) {
+        selectBlockArea(target.key);
+      }
+    } else {
+      clearBlockAreaSelection();
+    }
+    viewControls.setMultiLineNoiseSelection(nextIndices, {
+      tokens: nextTokens,
+      enable: enableNoise,
     });
+  };
+
+  const createMarqueeHandlers = () => ({
+    onPreview: (preview: MarqueePreview, modifiers: RowKeys) => {
+      const baseTokens = tokensForSelection(
+        tokens,
+        [...selectionRef.current],
+        available,
+        selectionGroups,
+      );
+      const nextTokens =
+        preview.mode === "add"
+          ? addLineSelection(baseTokens, preview.lines, available, selectionGroups)
+          : preview.mode === "remove"
+            ? subtractLineSelection(baseTokens, preview.lines, available, selectionGroups)
+            : tokensFromLines([...preview.selection]);
+      const resolved = resolveLineSelection(nextTokens, available, selectionGroups);
+      const safe = resolved.length ? resolved : [preview.focus];
+      const safeTokens = resolved.length ? nextTokens : tokensFromLines(safe);
+      const currentNow = Number(values.byId.get<string>("editor.line") ?? preview.focus);
+      const state =
+        selectionStateRef.current ??
+        ({
+          selection: [...selectionRef.current],
+          firstLine: currentNow,
+          focus: currentNow,
+        } satisfies ListSelectionState<number>);
+      const firstLine = modifiers.shiftKey
+        ? resolveMarqueeFocusLine(currentNow, preview.lines, currentNow)
+        : (safe[0] ?? state.firstLine ?? state.focus ?? currentNow);
+      const focused = modifiers.shiftKey ? firstLine : (state.focus ?? currentNow);
+      selectionStateRef.current = {
+        selection: safe,
+        firstLine,
+        focus: focused,
+      };
+      applySelection(new Set(safe), focused, safeTokens);
+    },
+    onClick: pick,
+    committedNoise: noiseSelectionRef.current,
+    onNoisePreview: applyNoiseMarquee,
+    onNoiseClick: (noiseIndex: number, modifiers: RowKeys) => {
+      const item = noiseOptions.find((option) => option.index === noiseIndex);
+      if (item) {
+        pickNoise(item, modifiers);
+      }
+    },
+  });
+
+  const beginMarquee = (event: ReactPointerEvent<HTMLElement>, index: number) => {
+    marquee.begin(event, index, selectionRef.current, createMarqueeHandlers());
+  };
+
+  const beginNoiseMarquee = (event: ReactPointerEvent<HTMLElement>, noiseIndex: number) => {
+    marquee.beginNoise(
+      event,
+      noiseIndex,
+      noiseSelectionRef.current,
+      selectionRef.current,
+      createMarqueeHandlers(),
+    );
   };
 
   return (
@@ -403,7 +577,12 @@ export function LineSelectionPicker({
               }}
               onPointerDown={(event) => {
                 const target = event.target;
-                if (!(target instanceof HTMLElement) || !target.closest("[data-line-index]")) {
+                if (
+                  !(target instanceof HTMLElement) ||
+                  (!target.closest("[data-line-index]") &&
+                    !target.closest("[data-noise-index]") &&
+                    !target.closest(".line-folder-header"))
+                ) {
                   beginMarquee(event, -1);
                 }
               }}
@@ -495,6 +674,21 @@ export function LineSelectionPicker({
                   </LineSelectionFolder>
                 );
               })}
+              <NoiseSelectionFolder
+                items={noiseOptions}
+                folded={collapsed.has(NOISE_FOLDER_FOLD_KEY)}
+                selectedIndices={selectedNoiseSet}
+                currentIndex={currentNoiseIndex}
+                rowHint={t("chrome.toolbar.noiseOpenHint")}
+                rowRefs={noiseRowRefs}
+                marqueePreview={marqueeNoisePreview}
+                marqueeTouched={marqueeNoiseTouched}
+                onRowPointerDown={(event, item) => beginNoiseMarquee(event, item.index)}
+                consumeSuppressedClick={() => marquee.consumeSuppressedClick()}
+                onToggle={() => toggleGroup(NOISE_FOLDER_FOLD_KEY)}
+                onToggleSelectAll={toggleSelectAllNoise}
+                onSelectItem={pickNoise}
+              />
             </div>
           </div>,
           document.body,

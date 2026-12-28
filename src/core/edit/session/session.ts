@@ -59,14 +59,29 @@ import { lineSelectionGroups, parseLineSelectionInput } from "../state/lineSelec
 import {
   addLineSelection,
   normalizeLineSelection,
+  normalizeNoiseSelection,
   resolveLineSelection,
   sameLineOrder,
   subtractLineSelection,
   tokensForSelection,
   tokensFromLines,
+  tokensFromNoiseIndices,
   type LineSelectionGroup,
   type LineSelectionToken,
 } from "../state/lineSelectionTokens.ts";
+import {
+  BLOCK_AREA_EVENT_TRACKS,
+  type BlockArea,
+  type BlockAreaEvent,
+  type BlockAreaEventTrackName,
+} from "../../global/chart/noise/blockArea.ts";
+import {
+  blockAreaSelectionKey,
+  getSelectedBlockArea,
+  resolveBlockAreaIndex,
+  selectBlockArea,
+} from "../noise/blockAreaSelection.ts";
+import type { TimelineArea } from "../timeline/types.ts";
 
 /** Counts chart objects newly placed by one local history entry. */
 export interface PlacementStats {
@@ -209,8 +224,8 @@ function collaborationRequestId(): string {
     : `edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
-/** Multi-line editing works on either notes or events. */
-export type MultiLineMode = "notes" | "events";
+/** Multi-line editing works on notes, judge-line events, or native noise areas. */
+export type MultiLineMode = "notes" | "events" | "noise";
 /** Selection intent: no object, a normal single pick, or a multi-select gesture. */
 export type SelectionMode = "none" | "single" | "multi";
 /** Identifies whether a session publication changes chart data or only selection state. */
@@ -219,6 +234,97 @@ export type SessionChangeKind = "document" | "selection";
 export type NoteTimelineMode = "single" | "multi_merged" | "multi";
 /** The event field is single or multi-line. */
 export type EventTimelineMode = "single" | "multi";
+/** The native noise-area timeline is inactive, single-area, or multi-area. */
+export type NoiseTimelineMode = "none" | "single" | "multi";
+/** Track identifiers rendered inside the native noise-area timeline. */
+export type NoiseTimelineTrackId = "active" | BlockAreaEventTrackName;
+
+/** Ordered track identifiers rendered inside a native noise-area column. */
+export const NOISE_TIMELINE_TRACKS: readonly NoiseTimelineTrackId[] = Object.freeze([
+  "active",
+  ...BLOCK_AREA_EVENT_TRACKS,
+]);
+
+/** Structural token shape for `#`-prefixed noise-area selection expressions. */
+export type MultiLineNoiseToken =
+  | { readonly kind: "noiseAll" }
+  | { readonly kind: "noise"; readonly index: number }
+  | {
+      readonly kind: "noiseRange";
+      readonly start: number;
+      readonly end: number;
+      readonly step: number;
+    };
+
+/** Normalize an untrusted mode value into a valid `MultiLineMode`. */
+export function normalizeMultiLineMode(mode: unknown): MultiLineMode {
+  return mode === "events" ? "events" : mode === "noise" ? "noise" : "notes";
+}
+
+/**
+ * Map a multi-line mode onto one of the two physical timeline canvases.
+ *
+ * Noise multi-line reuses the event canvas stack, beat ruler, and scroll host.
+ */
+export function multiLineTimelineArea(mode: MultiLineMode): TimelineArea {
+  return mode === "notes" ? "notes" : "events";
+}
+
+/** Build a stable selection key for one noise active interval in the timeline. */
+export function noiseActiveIntervalKey(areaIndex: number, intervalIndex: number): string {
+  return `area:${areaIndex}:active:${intervalIndex}`;
+}
+
+/** Build a stable selection key for one noise transform event in the timeline. */
+export function noiseTrackEventKey(
+  areaIndex: number,
+  track: BlockAreaEventTrackName,
+  eventIndex: number,
+): string {
+  return `area:${areaIndex}:${track}:${eventIndex}`;
+}
+
+/** Parsed target decoded from a `session.noiseSelection` key. */
+export type ParsedNoiseSelectionKey =
+  | { readonly kind: "active"; readonly areaIndex: number; readonly intervalIndex: number }
+  | {
+      readonly kind: "event";
+      readonly areaIndex: number;
+      readonly track: BlockAreaEventTrackName;
+      readonly eventIndex: number;
+    };
+
+const NOISE_TRACK_SET: ReadonlySet<string> = new Set(BLOCK_AREA_EVENT_TRACKS);
+
+/** Decode one `session.noiseSelection` entry, returning `null` if malformed. */
+export function parseNoiseSelectionKey(key: string): ParsedNoiseSelectionKey | null {
+  const parts = String(key).split(":");
+  if (parts.length !== 4 || parts[0] !== "area") {
+    return null;
+  }
+  const areaIndex = Number(parts[1]);
+  const itemIndex = Number(parts[3]);
+  if (
+    !Number.isInteger(areaIndex) ||
+    areaIndex < 0 ||
+    !Number.isInteger(itemIndex) ||
+    itemIndex < 0
+  ) {
+    return null;
+  }
+  if (parts[2] === "active") {
+    return { kind: "active", areaIndex, intervalIndex: itemIndex };
+  }
+  if (NOISE_TRACK_SET.has(parts[2])) {
+    return {
+      kind: "event",
+      areaIndex,
+      track: parts[2] as BlockAreaEventTrackName,
+      eventIndex: itemIndex,
+    };
+  }
+  return null;
+}
 
 export interface SessionMutationGate {
   run<T>(kind: "ui" | "history", operation: () => T): T;
@@ -389,6 +495,12 @@ export class EditorSession extends EventTarget {
   multiLineIndices: number[];
   /** The authored expression behind `multiLineIndices`, in written order. */
   multiLineTokens: LineSelectionToken[];
+  /** Optional subset of `chart.blockAreaList` indices shown in multi-line noise mode. */
+  multiLineNoiseIndices: number[];
+  /** Authored `#` noise expression tokens matching `multiLineNoiseIndices`. */
+  multiLineNoiseTokens: MultiLineNoiseToken[];
+  /** Selected active intervals and transform events inside the noise timeline. */
+  noiseSelection: Set<string>;
   /** Shared line list the J switch restores after a single-line pause. */
   multiLineRestore: number[];
   /** Authored expression restored together with `multiLineRestore`. */
@@ -507,6 +619,9 @@ export class EditorSession extends EventTarget {
     this.multiLineMerge = true;
     this.multiLineIndices = [];
     this.multiLineTokens = [];
+    this.multiLineNoiseIndices = [];
+    this.multiLineNoiseTokens = [];
+    this.noiseSelection = new Set();
     this.multiLineRestore = persisted.lines;
     this.multiLineRestoreTokens = persisted.tokens;
     this.targetLineIndicesCache = null;
@@ -559,9 +674,19 @@ export class EditorSession extends EventTarget {
   get notes(): JudgeLineNote[] {
     return this.line?.notes ?? [];
   }
-  /** True when multi-line editing is enabled with at least two lines. */
+  /** True when multi-line editing is active for notes/events (>=2 lines) or noise. */
   get multiLineActive(): boolean {
-    return this.multiLineEnabled && this.multiLineIndices.length >= 2;
+    if (!this.multiLineEnabled) {
+      return false;
+    }
+    if (this.multiLineMode === "noise") {
+      return true;
+    }
+    return this.multiLineIndices.length >= 2;
+  }
+  /** True when multi-line editing is currently displaying the native noise-area canvas. */
+  get isMultiLineNoise(): boolean {
+    return this.multiLineEnabled && this.multiLineMode === "noise";
   }
   /** The note field's presentation, which needs two selected lines to be multi. */
   get notesMode(): NoteTimelineMode {
@@ -573,6 +698,47 @@ export class EditorSession extends EventTarget {
   /** The event field's presentation. Only one field can be multi at a time. */
   get eventsMode(): EventTimelineMode {
     return this.multiLineActive && this.multiLineMode === "events" ? "multi" : "single";
+  }
+  /** The native noise-area timeline mode: multi-area, single selected area, or inactive. */
+  get noiseMode(): NoiseTimelineMode {
+    if (this.isMultiLineNoise) {
+      return "multi";
+    }
+    if (!this.multiLineActive && getSelectedBlockArea(this.chart) !== null) {
+      return "single";
+    }
+    return "none";
+  }
+  /** Ordered `chart.blockAreaList` indices currently displayed in the noise timeline. */
+  get targetNoiseIndices(): number[] {
+    const count = this.chart.blockAreaList?.length ?? 0;
+    if (count <= 0) {
+      return [];
+    }
+    if (this.isMultiLineNoise) {
+      if (this.multiLineNoiseIndices.length > 0) {
+        const filtered: number[] = [];
+        const seen = new Set<number>();
+        for (const index of this.multiLineNoiseIndices) {
+          if (Number.isInteger(index) && index >= 0 && index < count && !seen.has(index)) {
+            seen.add(index);
+            filtered.push(index);
+          }
+        }
+        if (filtered.length > 0) {
+          return filtered;
+        }
+      }
+      // Do not flood the timeline with every noise area when none are explicitly
+      // selected; show only the active single-selected area, or leave empty.
+      const selected = getSelectedBlockArea(this.chart);
+      return selected ? [selected.index] : [];
+    }
+    if (this.noiseMode === "single") {
+      const selected = getSelectedBlockArea(this.chart);
+      return selected ? [selected.index] : [];
+    }
+    return [];
   }
   /** The active line, or every selected line while multi-line is active. */
   get targetLineIndices(): number[] {
@@ -665,13 +831,16 @@ export class EditorSession extends EventTarget {
   /** Enables or hides multi-line editing without discarding its line list. */
   setMultiLineEnabled(enabled = true, mode: MultiLineMode = this.multiLineMode): void {
     this.multiLineEnabled = Boolean(enabled);
-    this.multiLineMode = mode === "events" ? "events" : "notes";
-    if (this.multiLineEnabled && !this.multiLineIndices.length) {
+    this.multiLineMode = normalizeMultiLineMode(mode);
+    if (this.multiLineEnabled && this.multiLineMode !== "noise" && !this.multiLineIndices.length) {
       this.multiLineIndices = [this.lineIndex];
       this.multiLineTokens = tokensFromLines(this.multiLineIndices);
     }
     // Disabling hides multi-line editing but keeps its line list and selections.
     this.normalizeMultiLine();
+    if (this.isMultiLineNoise) {
+      this.focus = "events";
+    }
     this.notify();
   }
   /** Switches whether multi-line notes share one merged field. */
@@ -683,21 +852,77 @@ export class EditorSession extends EventTarget {
     this.multiLineMerge = next;
     this.notify();
   }
-  /** Selects whether multi-line editing targets notes or events. */
+  /** Selects whether multi-line editing targets notes, judge-line events, or noise areas. */
   setMultiLineMode(mode: MultiLineMode): void {
-    this.multiLineMode = mode === "events" ? "events" : "notes";
+    this.multiLineMode = normalizeMultiLineMode(mode);
+    this.normalizeMultiLine();
     // Multi-line editing shows one field at a time, so the visible field is the
     // one being edited. Focus follows it; otherwise the inspector keeps routing
     // the hidden field's selection (and keyboard commands act on that field).
     if (this.multiLineActive) {
-      this.focus = this.multiLineMode;
+      this.focus = multiLineTimelineArea(this.multiLineMode);
     }
     this.notify();
   }
   /**
+   * Updates the optional `#` noise-area filter used by multi-line noise mode.
+   *
+   * An empty list removes the filter so every authored noise area is rendered.
+   * Passing `enable: true` immediately enters multi-line noise editing.
+   */
+  setMultiLineNoiseIndices(
+    indices: readonly number[],
+    options: { tokens?: readonly MultiLineNoiseToken[]; enable?: boolean } = {},
+  ): void {
+    const count = this.chart.blockAreaList?.length ?? 0;
+    const next: number[] = [];
+    const seen = new Set<number>();
+    for (const index of indices) {
+      if (Number.isInteger(index) && index >= 0 && index < count && !seen.has(index)) {
+        seen.add(index);
+        next.push(index);
+      }
+    }
+    this.multiLineNoiseIndices = next;
+    this.multiLineNoiseTokens = options.tokens ? options.tokens.map((token) => ({ ...token })) : [];
+    if (options.enable === true) {
+      this.multiLineEnabled = true;
+      this.multiLineMode = "noise";
+      this.focus = "events";
+    }
+    this.notify();
+  }
+  /**
+   * Focus one native noise area in the event timeline.
+   *
+   * By default this enters the single-area 6-track timeline while preserving
+   * `multiLineIndices`; pass `multiLine: true` to stay in multi-line noise mode.
+   */
+  openNoiseTimeline(target: string | number, options: { multiLine?: boolean } = {}): boolean {
+    const index = resolveBlockAreaIndex(this.chart, target);
+    const area = index >= 0 ? this.chart.blockAreaList?.[index] : undefined;
+    if (index < 0 || !area) {
+      return false;
+    }
+    this.selection.clear();
+    this.eventSelection.clear();
+    this.noiseSelection.clear();
+    this.focus = "events";
+    if (options.multiLine === true) {
+      this.multiLineEnabled = true;
+      this.multiLineMode = "noise";
+    } else {
+      this.multiLineEnabled = false;
+    }
+    selectBlockArea(blockAreaSelectionKey(area, index));
+    this.notify();
+    return true;
+  }
+  /**
    * Drops invalid lines, keeps the written order, and disables multi-line
-   * below two lines. A direct `multiLineIndices` assignment is rebuilt into
-   * tokens here so the expression never disagrees with the resolved set.
+   * below two lines (except in `"noise"` mode, which operates on `blockAreaList`).
+   * A direct `multiLineIndices` assignment is rebuilt into tokens here so the
+   * expression never disagrees with the resolved set.
    */
   normalizeMultiLine(): void {
     const length = this.chart.judgeLineList?.length ?? 0;
@@ -713,12 +938,36 @@ export class EditorSession extends EventTarget {
       this.multiLineTokens = tokensFromLines(lines);
       this.multiLineIndices = resolveLineSelection(this.multiLineTokens, available, groups);
     }
-    if (this.multiLineEnabled && !this.multiLineIndices.length && length) {
+    if (
+      this.multiLineEnabled &&
+      this.multiLineMode !== "noise" &&
+      !this.multiLineIndices.length &&
+      length
+    ) {
       this.multiLineIndices = [Math.max(0, Math.min(this.lineIndex, length - 1))];
       this.multiLineTokens = tokensFromLines(this.multiLineIndices);
     }
-    if (this.multiLineIndices.length < 2) {
+    if (this.multiLineMode !== "noise" && this.multiLineIndices.length < 2) {
       this.multiLineEnabled = false;
+    }
+    const areaCount = this.chart.blockAreaList?.length ?? 0;
+    const availableNoise = Array.from({ length: areaCount }, (unused, index) => index);
+    const validNoise: number[] = [];
+    const seenNoise = new Set<number>();
+    for (const index of this.multiLineNoiseIndices) {
+      if (Number.isInteger(index) && index >= 0 && index < areaCount && !seenNoise.has(index)) {
+        seenNoise.add(index);
+        validNoise.push(index);
+      }
+    }
+    this.multiLineNoiseIndices = validNoise;
+    if (validNoise.length === 0) {
+      this.multiLineNoiseTokens = [];
+    } else {
+      const normalizedNoise = normalizeNoiseSelection(this.multiLineNoiseTokens, availableNoise);
+      this.multiLineNoiseTokens = sameLineOrder(normalizedNoise.noiseIndices, validNoise)
+        ? normalizedNoise.tokens
+        : tokensFromNoiseIndices(validNoise);
     }
   }
   /** Adds one line to the end of the expression and enables the mode. */
@@ -1263,6 +1512,104 @@ export class EditorSession extends EventTarget {
     return [...this.selection]
       .map((index) => ({ lineIndex: this.lineIndex, index, note: this.notes[index] }))
       .filter((entry): entry is SelectedNoteEntry => Boolean(entry.note));
+  }
+
+  /** Deletes selected native noise intervals and transform events in one undo commit. */
+  deleteNoiseSelection(label?: string): boolean {
+    if (!this.noiseSelection.size) {
+      return false;
+    }
+    const areas = this.chart.blockAreaList;
+    if (!Array.isArray(areas) || areas.length === 0) {
+      this.noiseSelection.clear();
+      this.notify("selection");
+      return false;
+    }
+    const activeToRemove = new Map<number, Set<number>>();
+    const eventsToRemove = new Map<number, Map<BlockAreaEventTrackName, Set<number>>>();
+    for (const key of this.noiseSelection) {
+      const parsed = parseNoiseSelectionKey(key);
+      if (!parsed || parsed.areaIndex >= areas.length) {
+        continue;
+      }
+      if (parsed.kind === "active") {
+        let indices = activeToRemove.get(parsed.areaIndex);
+        if (!indices) {
+          indices = new Set();
+          activeToRemove.set(parsed.areaIndex, indices);
+        }
+        indices.add(parsed.intervalIndex);
+      } else {
+        let byTrack = eventsToRemove.get(parsed.areaIndex);
+        if (!byTrack) {
+          byTrack = new Map();
+          eventsToRemove.set(parsed.areaIndex, byTrack);
+        }
+        let indices = byTrack.get(parsed.track);
+        if (!indices) {
+          indices = new Set();
+          byTrack.set(parsed.track, indices);
+        }
+        indices.add(parsed.eventIndex);
+      }
+    }
+    if (activeToRemove.size === 0 && eventsToRemove.size === 0) {
+      this.noiseSelection.clear();
+      this.notify("selection");
+      return false;
+    }
+    const beforeSelection = this.selectionState();
+    let changed = false;
+    const affectedIds: ChartObjectId[] = [];
+    const nextAreas: BlockArea[] = areas.map((area, areaIndex) => {
+      const removeIntervals = activeToRemove.get(areaIndex);
+      const removeByTrack = eventsToRemove.get(areaIndex);
+      if (!removeIntervals && !removeByTrack) {
+        return area;
+      }
+      let nextArea: BlockArea = { ...area };
+      let areaChanged = false;
+      if (removeIntervals && Array.isArray(area.activeIntervals)) {
+        const remaining = area.activeIntervals.filter((_, index) => !removeIntervals.has(index));
+        if (remaining.length !== area.activeIntervals.length) {
+          nextArea = { ...nextArea, activeIntervals: remaining };
+          areaChanged = true;
+        }
+      }
+      if (removeByTrack) {
+        for (const [track, indices] of removeByTrack) {
+          const trackEvents = area[track];
+          if (!Array.isArray(trackEvents)) {
+            continue;
+          }
+          const remaining: BlockAreaEvent[] = trackEvents.filter((_, index) => !indices.has(index));
+          if (remaining.length !== trackEvents.length) {
+            nextArea = { ...nextArea, [track]: remaining };
+            areaChanged = true;
+          }
+        }
+      }
+      if (!areaChanged) {
+        return area;
+      }
+      changed = true;
+      if (isChartObjectId(area.id)) {
+        affectedIds.push(area.id);
+      }
+      return nextArea;
+    });
+    if (!changed) {
+      this.noiseSelection.clear();
+      this.notify("selection");
+      return false;
+    }
+    this.noiseSelection = new Set();
+    return this.commitChart(
+      label ?? t("editorPanels.noiseTimeline.undo.deleteItems"),
+      { ...this.chart, blockAreaList: nextAreas },
+      beforeSelection,
+      affectedIds.length ? { affectedObjectIds: affectedIds } : {},
+    );
   }
 
   /** Deletes selected notes from every affected line in one commit. */

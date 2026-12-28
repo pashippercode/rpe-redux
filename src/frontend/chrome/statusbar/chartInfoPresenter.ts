@@ -7,12 +7,34 @@
 import { flushSync } from "react-dom";
 import { createValue } from "../../../core/state/values.ts";
 import { EVENT_TRACKS } from "../../../core/global/chart/chartVocabulary.ts";
+import {
+  BLOCK_AREA_EVENT_TRACKS,
+  type BlockArea,
+} from "../../../core/global/chart/noise/blockArea.ts";
 import { rootShaderEventCounts } from "../../../core/global/chart/shader/shaderEvents.ts";
 import type { Chart, JudgeLine } from "../../../core/global/chart/chart.ts";
 import type { ChartDocument } from "../../../core/global/chart/streaming/chartDocument.ts";
 import type { EditorSession } from "../../../core/edit/session/session.ts";
-import { getLanguage, t } from "../../../i18n/index.ts";
+import { getLanguage, t, tRaw } from "../../../i18n/index.ts";
 import type { ChartInfoItem, ChartInfoRow } from "./ChartInfoView.tsx";
+
+const STATUS_BAR_NOISE_AREAS_KEY = "chrome.statusBar.noiseAreas";
+const STATUS_BAR_NOISE_EVENTS_KEY = "chrome.statusBar.noiseEvents";
+
+/** Resolve a pending status-bar i18n key, falling back to bilingual copy until catalog merge. */
+function formatNoiseStatusLabel(
+  key: string,
+  count: number,
+  fallbackEn: string,
+  fallbackZh: string,
+): string {
+  const translated = tRaw(key, { count });
+  if (translated !== key) {
+    return translated;
+  }
+  const template = getLanguage() === "zh" ? fallbackZh : fallbackEn;
+  return template.replace("{count}", String(count));
+}
 
 /** The fixed clock text emitted by `EditorEditClock.format()`. */
 const EDIT_CLOCK_PATTERN = /^(\d+) h, (\d+) m, (\d+) s$/u;
@@ -56,13 +78,38 @@ export class EditorChartInfoPresenter {
   private contentRevision = -1;
   private lineNotes: number[] = [];
   private lineEvents: number[] = [];
+  private noiseAreaEvents: number[] = [];
   private totalLines = 0;
   private totalNotes = 0;
   private totalEvents = 0;
+  private totalNoiseAreas = 0;
+  private totalNoiseEvents = 0;
   private items: ChartInfoItem[] = [];
   private lastValue = "";
   /** Canonical line event counts are stable per line object across immutable chart edits. */
   private readonly lineEventCounts = new WeakMap<JudgeLine, number>();
+  /** Authored noise-area track + interval counts are stable per immutable area object. */
+  private readonly blockAreaEventCounts = new WeakMap<BlockArea, number>();
+
+  /** Counts the 5 transform tracks and active intervals for one native noise area. */
+  private blockAreaEventCount(area: BlockArea | undefined): number {
+    if (!area) {
+      return 0;
+    }
+    const cached = this.blockAreaEventCounts.get(area);
+    if (cached !== undefined) {
+      return cached;
+    }
+    let count = Array.isArray(area.activeIntervals) ? area.activeIntervals.length : 0;
+    for (const track of BLOCK_AREA_EVENT_TRACKS) {
+      const events = area[track];
+      if (Array.isArray(events)) {
+        count += events.length;
+      }
+    }
+    this.blockAreaEventCounts.set(area, count);
+    return count;
+  }
 
   /** Counts all 12 canonical event tracks for one line, caching the result per line object. */
   private lineEventCount(line: JudgeLine | undefined): number {
@@ -108,11 +155,17 @@ export class EditorChartInfoPresenter {
       this.document = document;
       this.contentRevision = revision;
       const lines = session.chart.judgeLineList ?? [];
+      const blockAreas = Array.isArray(session.chart.blockAreaList)
+        ? session.chart.blockAreaList
+        : [];
       this.totalLines = document ? document.lineCount : lines.length;
       this.totalNotes = 0;
       this.totalEvents = 0;
+      this.totalNoiseAreas = blockAreas.length;
+      this.totalNoiseEvents = 0;
       this.lineNotes = new Array<number>(this.totalLines).fill(0);
       this.lineEvents = new Array<number>(this.totalLines).fill(0);
+      this.noiseAreaEvents = new Array<number>(blockAreas.length).fill(0);
       const rootShaderCounts = rootShaderEventCounts(session.chart);
       if (document) {
         // Live summaries reflect edits, insertions, removals, and undo/redo
@@ -137,17 +190,65 @@ export class EditorChartInfoPresenter {
           this.totalEvents += events;
         }
       }
+      for (let index = 0; index < blockAreas.length; index++) {
+        const count = this.blockAreaEventCount(blockAreas[index]);
+        this.noiseAreaEvents[index] = count;
+        this.totalNoiseEvents += count;
+      }
+      this.totalEvents += this.totalNoiseEvents;
     }
-    const currentNotes = this.lineNotes[session.lineIndex] ?? 0;
-    const currentEvents = this.lineEvents[session.lineIndex] ?? 0;
-    const items: ChartInfoItem[] = [
-      { key: "notes", text: t("chrome.statusBar.notes", { count: currentNotes }) },
-      { key: "events", text: t("chrome.statusBar.events", { count: currentEvents }) },
-      { key: "lines", text: t("chrome.statusBar.lines", { count: this.totalLines }) },
-      { key: "totalNotes", text: t("chrome.statusBar.totalNotes", { count: this.totalNotes }) },
-      { key: "totalEvents", text: t("chrome.statusBar.totalEvents", { count: this.totalEvents }) },
-      { key: "time", text: t("chrome.statusBar.time", { time: formatEditClock(editTime) }) },
-    ];
+    const inNoiseView = session.noiseMode !== undefined && session.noiseMode !== "none";
+    let items: ChartInfoItem[];
+    if (inNoiseView) {
+      const targetIndices = Array.isArray(session.targetNoiseIndices)
+        ? session.targetNoiseIndices
+        : [];
+      const activeNoiseEvents =
+        targetIndices.length > 0
+          ? targetIndices.reduce((sum, index) => sum + (this.noiseAreaEvents[index] ?? 0), 0)
+          : this.totalNoiseEvents;
+      items = [
+        {
+          key: "noiseAreas",
+          text: formatNoiseStatusLabel(
+            STATUS_BAR_NOISE_AREAS_KEY,
+            this.totalNoiseAreas,
+            "Noise areas: {count}",
+            "噪域：{count}",
+          ),
+        },
+        {
+          key: "noiseEvents",
+          text: formatNoiseStatusLabel(
+            STATUS_BAR_NOISE_EVENTS_KEY,
+            activeNoiseEvents,
+            "Noise events: {count}",
+            "噪域事件：{count}",
+          ),
+        },
+        { key: "lines", text: t("chrome.statusBar.lines", { count: this.totalLines }) },
+        { key: "totalNotes", text: t("chrome.statusBar.totalNotes", { count: this.totalNotes }) },
+        {
+          key: "totalEvents",
+          text: t("chrome.statusBar.totalEvents", { count: this.totalEvents }),
+        },
+        { key: "time", text: t("chrome.statusBar.time", { time: formatEditClock(editTime) }) },
+      ];
+    } else {
+      const currentNotes = this.lineNotes[session.lineIndex] ?? 0;
+      const currentEvents = this.lineEvents[session.lineIndex] ?? 0;
+      items = [
+        { key: "notes", text: t("chrome.statusBar.notes", { count: currentNotes }) },
+        { key: "events", text: t("chrome.statusBar.events", { count: currentEvents }) },
+        { key: "lines", text: t("chrome.statusBar.lines", { count: this.totalLines }) },
+        { key: "totalNotes", text: t("chrome.statusBar.totalNotes", { count: this.totalNotes }) },
+        {
+          key: "totalEvents",
+          text: t("chrome.statusBar.totalEvents", { count: this.totalEvents }),
+        },
+        { key: "time", text: t("chrome.statusBar.time", { time: formatEditClock(editTime) }) },
+      ];
+    }
     const value = JSON.stringify(items);
     if (value === this.lastValue) {
       return this.totalLines;

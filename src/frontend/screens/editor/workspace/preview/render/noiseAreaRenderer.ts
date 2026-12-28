@@ -17,12 +17,17 @@ import {
 import { noiseLineSettings } from "../../../../../../core/global/chart/noise/noiseLine.ts";
 import { noiseLineSizeAt } from "../../../../../../core/global/chart/noise/noiseLineSize.ts";
 import { noiseParentIndex } from "../../../../../../core/global/chart/noise/noiseParent.ts";
+import {
+  getActiveNoiseTransformDraft,
+  matchesNoiseTransformDraft,
+} from "../../../../../../core/edit/noise/noiseTransformSession.ts";
 import type { JudgeLine } from "../../../../../../core/global/chart/chart.ts";
 import { TempoMap } from "../../../../../../core/global/chart/timing/tempo.ts";
 
 interface NoiseAreaSource {
   area: BlockArea;
   lineIndex?: number;
+  blockAreaIndex?: number;
 }
 
 interface MutableNoiseMaskEntry extends Omit<NoiseMaskEntry, "vertices"> {
@@ -426,10 +431,13 @@ export class NoiseAreaRenderer {
     }
     const areas = this.areaSources;
     areas.length = 0;
-    for (const area of frame.chart.blockAreaList ?? []) {
+    const blockAreas = frame.chart.blockAreaList ?? [];
+    for (let blockAreaIndex = 0; blockAreaIndex < blockAreas.length; blockAreaIndex++) {
+      const area = blockAreas[blockAreaIndex];
       const source = areas[areas.length] ?? { area };
       source.area = area;
       source.lineIndex = undefined;
+      source.blockAreaIndex = blockAreaIndex;
       areas.push(source);
     }
     for (const [lineIndex, line] of (frame.chart.judgeLineList ?? []).entries()) {
@@ -461,6 +469,7 @@ export class NoiseAreaRenderer {
           const source = areas[areas.length] ?? { area: cached.area };
           source.area = cached.area;
           source.lineIndex = lineIndex;
+          source.blockAreaIndex = undefined;
           areas.push(source);
         }
       } catch {
@@ -476,9 +485,10 @@ export class NoiseAreaRenderer {
     // frame while their judge lines move with the free camera.
     const originX = frame.centerX - frame.viewport.left;
     const originY = frame.centerY - frame.viewport.top;
+    const activeDraft = getActiveNoiseTransformDraft();
     const entries = this.entries;
     let entryCount = 0;
-    for (const { area, lineIndex } of areas) {
+    for (const { area, lineIndex, blockAreaIndex } of areas) {
       let sample = this.sample(area, frame.tempo, frame.seconds, aspect);
       if (lineIndex !== undefined) {
         const state = frame.states[lineIndex];
@@ -496,23 +506,31 @@ export class NoiseAreaRenderer {
           sample,
         );
       }
-      if (sample.state === "hidden") {
+      const isDraftTarget =
+        activeDraft !== null &&
+        lineIndex === undefined &&
+        blockAreaIndex !== undefined &&
+        matchesNoiseTransformDraft(activeDraft, area, blockAreaIndex);
+      if (!isDraftTarget && sample.state === "hidden") {
         continue;
       }
       const entry = entries[entryCount] ?? createMaskEntry();
       entries[entryCount] = entry;
       entryCount += 1;
-      entry.state = sample.state;
+      // Keep the actively dragged noise area visible in hatched disabled style
+      // outside its lifetime so stage transform editing never turns blind.
+      entry.state = isDraftTarget && sample.state === "hidden" ? "disabled" : sample.state;
       entry.invert = sample.invert;
       entry.color = blockAreaColor(area.color) ?? undefined;
+      const sourcePoints = isDraftTarget ? activeDraft.corners : sample.points;
       const vertices = entry.vertices;
-      for (let index = 0; index < sample.points.length; index++) {
-        const point = sample.points[index];
+      for (let index = 0; index < sourcePoints.length; index++) {
+        const point = sourcePoints[index];
         const vertex = vertices[index] ?? (vertices[index] = { x: 0, y: 0 });
         vertex.x = (2 * (originX + point.x * frame.scaleX)) / frame.viewport.width - 1;
         vertex.y = (2 * (point.y * frame.scaleY - originY)) / frame.viewport.height + 1;
       }
-      vertices.length = sample.points.length;
+      vertices.length = sourcePoints.length;
     }
     entries.length = entryCount;
     if (!entries.length) {

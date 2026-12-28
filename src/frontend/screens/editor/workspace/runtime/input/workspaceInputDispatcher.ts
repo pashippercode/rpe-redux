@@ -1,6 +1,7 @@
 /** Owns workspace-wide input routing before individual timeline surfaces see events. */
 import type { ResourceScope } from "../../../../../../core/utils/resourceScope.ts";
 import type { Timeline } from "../../timeline/surface/timeline.ts";
+import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
 import type { WorkspaceSelectionManager } from "../../selection/workspaceSelectionManager.ts";
 import type { SweepDrag } from "../../../../../../core/edit/timeline/types.ts";
 import {
@@ -134,10 +135,14 @@ export function attachWorkspaceInputDispatcher(
         return;
       }
       const session = timeline.getSession();
+      if (area === "events" && (session.noiseMode === "single" || session.noiseMode === "multi")) {
+        return;
+      }
       const sourceCanvas = area === "notes" ? timeline.notesCanvas : timeline.eventsCanvas;
       const sourcePoint = timeline.viewport.point(event, sourceCanvas);
       const panelCount = timeline.viewport.panelCount(area);
-      const multiLineActive = session.multiLineActive && session.multiLineMode === area;
+      const multiLineActive =
+        session.multiLineActive && multiLineTimelineArea(session.multiLineMode) === area;
       const sweepMode = timelineSweepEnabled({ multiLineActive, panelCount })
         ? timelineSweepMode(session, event, area)
         : null;

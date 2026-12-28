@@ -31,6 +31,14 @@ import {
 import { lineGroupLabels } from "../../../editor/workspace/lineLabels.ts";
 import { values } from "../../../../../core/state/values.ts";
 import { OPEN_LINE_PROPERTIES_EVENT } from "../../../../../core/shell/shellEventNames.ts";
+import {
+  blockAreaSelectionKey,
+  clearBlockAreaSelection,
+  resolveBlockAreaIndex,
+  selectBlockArea,
+  selectedBlockAreaId,
+} from "../../../../../core/edit/noise/blockAreaSelection.ts";
+import { viewControls } from "../../../editor/workspace/runtime/commands/viewControls.ts";
 import type { GlobalView } from "../../globalView.ts";
 
 const EMPTY_SELECTION: readonly number[] = Object.freeze([]);
@@ -57,6 +65,15 @@ function useSharedLineFolderGroup(): number | null {
   );
 }
 
+/** The selected top-level noise area key, or null while lines or folders are selected. */
+function useSharedBlockAreaSelection(): string | null {
+  return useSyncExternalStore(
+    selectedBlockAreaId.subscribe,
+    selectedBlockAreaId.get,
+    selectedBlockAreaId.get,
+  );
+}
+
 /** Mounts the line list/detail page for the current snapshot and keeps the toolbar selection in sync. */
 export function LinesPanel() {
   const linePanel = useEditorRuntimeValue(
@@ -68,14 +85,23 @@ export function LinesPanel() {
   const [collapsedLineGroups, setCollapsedLineGroups] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [noiseGroupFolded, setNoiseGroupFolded] = useState(false);
   const chart = linePanel?.props.session.chart;
   const lineIndex = linePanel?.props.session.lineIndex ?? 0;
   const lines = chart?.judgeLineList ?? [];
+  const blockAreas = chart?.blockAreaList ?? [];
   const labels = lineGroupLabels(chart);
   const existing = new Set(lines.map((unused, index) => lineTreeKey(lines, index)));
   const primary = lineTreeKey(lines, lineIndex);
   const sharedSelection = useSharedLineSelection();
   const sharedFolderGroup = useSharedLineFolderGroup();
+  const sharedBlockAreaId = useSharedBlockAreaSelection();
+  const resolvedBlockAreaIndex =
+    sharedBlockAreaId !== null ? resolveBlockAreaIndex(chart, sharedBlockAreaId) : -1;
+  const selectedBlockAreaKey =
+    resolvedBlockAreaIndex >= 0 && blockAreas[resolvedBlockAreaIndex]
+      ? blockAreaSelectionKey(blockAreas[resolvedBlockAreaIndex], resolvedBlockAreaIndex)
+      : null;
   const selectedFromToolbar = new Set(
     sharedSelection
       .filter((index) => Number.isInteger(index) && index >= 0 && index < lines.length)
@@ -85,13 +111,15 @@ export function LinesPanel() {
   // Folder mode is only valid with an empty line selection, so the two modes
   // never describe different selections at the same time.
   const folderGroup =
-    sharedFolderGroup !== null &&
-    Number.isInteger(sharedFolderGroup) &&
-    sharedFolderGroup >= 0 &&
-    sharedFolderGroup < labels.length &&
-    sharedSelection.length === 0
-      ? sharedFolderGroup
-      : null;
+    selectedBlockAreaKey !== null
+      ? null
+      : sharedFolderGroup !== null &&
+          Number.isInteger(sharedFolderGroup) &&
+          sharedFolderGroup >= 0 &&
+          sharedFolderGroup < labels.length &&
+          sharedSelection.length === 0
+        ? sharedFolderGroup
+        : null;
   // Selection is derived from stable line ids, not remounted form state. A
   // selection that no longer contains the active line collapses to that line.
   // Folder mode has no selected line, but the active line stays highlighted.
@@ -102,7 +130,10 @@ export function LinesPanel() {
     // Bind the selection-mode rule before any external writer can set a line
     // selection while the tree is open.
     bindLineSelectionInvariant();
-    const showProperties = () => setLineView("properties");
+    const showProperties = () => {
+      clearBlockAreaSelection();
+      setLineView("properties");
+    };
     window.addEventListener(OPEN_LINE_PROPERTIES_EVENT, showProperties);
     return () => window.removeEventListener(OPEN_LINE_PROPERTIES_EVENT, showProperties);
   }, []);
@@ -120,6 +151,7 @@ export function LinesPanel() {
   };
 
   const changeLineSelection = (ids: ReadonlySet<string>) => {
+    clearBlockAreaSelection();
     // Read the session's current chart rather than the render snapshot: a drop
     // commits a reorder immediately before it reports the moved block, so the
     // stable ids must be resolved against the new indices.
@@ -133,21 +165,56 @@ export function LinesPanel() {
     setSelectedLineIndices(indices);
   };
 
-  const selectFolder = (group: number | null) => setSelectedLineFolder(group);
+  const selectFolder = (group: number | null) => {
+    if (group !== null) {
+      clearBlockAreaSelection();
+    }
+    setSelectedLineFolder(group);
+  };
+
+  const selectNoiseArea = (areaKey: string) => {
+    const session = linePanel?.props.session;
+    if (session && (session.multiLineActive || session.multiLineNoiseIndices.length > 0)) {
+      viewControls.setMultiLineNoiseSelection([], { tokens: [] });
+    }
+    if (!viewControls.openNoiseTimeline(areaKey, { multiLine: false })) {
+      selectBlockArea(areaKey);
+    }
+    setLineView("properties");
+  };
+
+  const toggleNoiseGroup = () => {
+    setNoiseGroupFolded((previous) => !previous);
+  };
 
   if (!linePanel) {
     return null;
   }
+  const selectLine = (index: number, scrollTop: number) => {
+    clearBlockAreaSelection();
+    const session = linePanel.props.session;
+    if (session.isMultiLineNoise) {
+      viewControls.setMultiLineNoiseSelection([], { tokens: [] });
+      session.setMultiLineEnabled(false, "events");
+      viewControls.applyRegionVisibility();
+    }
+    linePanel.props.onSelectLine(index, scrollTop);
+  };
   return (
     <LinePanelView
       {...linePanel.props}
+      onSelectLine={selectLine}
       snapshotRevision={linePanel.revision}
       selectedLineIds={selectedLineIds}
       selectedFolderGroup={folderGroup}
+      selectedBlockAreaKey={selectedBlockAreaKey}
       collapsedLineGroups={collapsedLineGroups}
+      noiseGroupFolded={noiseGroupFolded}
       onToggleLineGroup={toggleLineGroup}
+      onToggleNoiseGroup={toggleNoiseGroup}
       onLineSelectionChange={changeLineSelection}
       onSelectFolder={selectFolder}
+      onSelectBlockArea={selectNoiseArea}
       lineView={lineView}
       onLineViewChange={setLineView}
       treeLayout={layout}

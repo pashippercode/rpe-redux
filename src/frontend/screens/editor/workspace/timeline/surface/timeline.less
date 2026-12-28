@@ -693,3 +693,9 @@ canvas {
   width: calc(50% - 8px);
   justify-self: center;
 }
+
+// Native noise areas do not carry judge-line event layers (0-3 / E).
+.editor.multi-noise .layer-buttons,
+.editor.single-noise .layer-buttons {
+  display: none;
+}

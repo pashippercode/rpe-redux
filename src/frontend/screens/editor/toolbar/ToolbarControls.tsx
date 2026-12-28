@@ -22,12 +22,19 @@ import {
   editorLineSelection,
   editorLineTokens,
   editorMultiLineActive,
+  editorMultiLineMode,
+  editorNoiseOptions,
   editorPreviewRatio,
   editorRate,
   editorSnapX,
   editorSnapY,
 } from "../../../../core/edit/state/publishedValues.ts";
 import { parseLineSelectionInput } from "../../../../core/edit/state/lineSelectionInput.ts";
+import { isNoiseSelectionToken } from "../../../../core/edit/state/lineSelectionTokens.ts";
+import {
+  clearBlockAreaSelection,
+  selectBlockArea,
+} from "../../../../core/edit/noise/blockAreaSelection.ts";
 import { commitTimelineNumeric, toggleTimelineSnap } from "./timelineControls.ts";
 import { SCREEN_RATIOS, viewControls } from "../workspace/runtime/commands/viewControls.ts";
 import { getEditorRegionSnapshot } from "../workspace/runtime/commands/viewControls.ts";
@@ -98,18 +105,19 @@ function readLineGroups() {
 }
 
 /**
- * Parse a typed line value against the document's available line indices and
- * folders.
+ * Parse a typed line or `#` noise-area expression against the document's
+ * available judge lines, folders, and native noise areas.
  */
 function readLineInput(raw: string) {
   return parseLineSelectionInput(
     raw,
     editorLineOptions.get().map((option) => option.index),
     readLineGroups(),
+    editorNoiseOptions.get().map((option) => option.index),
   );
 }
 
-/** Whether a typed value names at least one line the document contains. */
+/** Whether a typed value names at least one judge line or noise area in the document. */
 function isEditorLineIndex(raw: string): boolean {
   return readLineInput(raw) !== null;
 }
@@ -133,7 +141,7 @@ const ROW_ONE: readonly ToolbarEntry[] = [
       const options = editorLineOptions.get();
       return options.length ? options[options.length - 1].index : 0;
     },
-    disabled: () => editorLineNavigationDisabled.get(),
+    disabled: () => editorLineNavigationDisabled.get() && editorNoiseOptions.get().length === 0,
     label: "chrome.toolbar.lineField",
     tipTitle: "chrome.toolbar.lineField",
     value: "editor.lineInput",
@@ -147,9 +155,10 @@ const ROW_ONE: readonly ToolbarEntry[] = [
     // Arrow keys step one line at a time and apply at once.
     input: (raw) => {
       const parsed = readLineInput(raw);
-      if (!parsed) {
+      if (!parsed || !parsed.lines.length) {
         return;
       }
+      clearBlockAreaSelection();
       editorLine.set(String(parsed.line));
     },
     commit: (raw) => {
@@ -157,14 +166,54 @@ const ROW_ONE: readonly ToolbarEntry[] = [
       if (!parsed) {
         return;
       }
-      // The finished field is the selection, not a hint added to the old one:
-      // typing `2` after `2-3` leaves only line 2 selected. Tokens go first so
-      // the selection subscriber reads the authored expression, and the active
-      // line follows the selection so a normalization cannot republish stale
-      // tokens in between.
-      editorLineTokens.set(parsed.tokens);
-      editorLineSelection.set(parsed.lines);
-      editorLine.set(String(parsed.line));
+      const hasLines = parsed.lines.length > 0;
+      const hasNoise = parsed.noiseIndices.length > 0;
+      if (hasLines) {
+        // The finished field is the selection, not a hint added to the old one:
+        // typing `2` after `2-3` leaves only line 2 selected. Tokens go first so
+        // the selection subscriber reads the authored expression, and the active
+        // line follows the selection so a normalization cannot republish stale
+        // tokens in between.
+        const lineTokens = parsed.tokens.filter((token) => !isNoiseSelectionToken(token));
+        editorLineTokens.set(lineTokens);
+        editorLineSelection.set(parsed.lines);
+        editorLine.set(String(parsed.line));
+      }
+      if (!hasNoise) {
+        clearBlockAreaSelection();
+        viewControls.setMultiLineNoiseSelection([], { tokens: [] });
+        return;
+      }
+      // A single `#i` expression opens that noise area's 6-track event timeline directly.
+      if (!hasLines && parsed.noiseIndices.length === 1) {
+        viewControls.setMultiLineNoiseSelection([], { tokens: [] });
+        viewControls.openNoiseTimeline(parsed.noiseIndices[0], { multiLine: false });
+        return;
+      }
+      const noiseOptions = editorNoiseOptions.get();
+      const enableNoise = !hasLines || editorMultiLineMode.get() === "noise";
+      viewControls.setMultiLineNoiseSelection(parsed.noiseIndices, {
+        tokens: parsed.noiseTokens,
+        enable: enableNoise,
+      });
+      // Only focus a specific noise area when in noise mode (or pure noise input);
+      // mixed expressions entered during notes/events mode must not switch a
+      // single-line view into a single-area noise timeline.
+      if (!enableNoise) {
+        clearBlockAreaSelection();
+      } else if (parsed.noiseCurrent !== undefined) {
+        const option = noiseOptions.find((entry) => entry.index === parsed.noiseCurrent);
+        if (option) {
+          selectBlockArea(option.key);
+        }
+      } else if (!hasLines && parsed.noise !== null) {
+        const option = noiseOptions.find((entry) => entry.index === parsed.noise);
+        if (option) {
+          selectBlockArea(option.key);
+        }
+      } else {
+        clearBlockAreaSelection();
+      }
     },
   },
   { kind: "divider", id: "toolbar.rule.subdivision", order: 50, row: 1 },

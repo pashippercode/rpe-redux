@@ -29,9 +29,11 @@ export function syncMultiLineChrome(
   width: number,
 ): void {
   const session = layout.getSession();
-  const visible =
-    area === "notes" ? session.notesMode !== "single" : session.eventsMode === "multi";
   const count = layout.panelCount(area);
+  const visible =
+    area === "notes"
+      ? session.notesMode !== "single"
+      : session.eventsMode === "multi" || (session.isMultiLineNoise && count > 1);
   const total =
     count * layout.panelWidth(width, area) + Math.max(0, count - 1) * layout.panelGap(width, area);
   const maximum = Math.max(0, total - width);

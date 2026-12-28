@@ -18,6 +18,7 @@ import {
   editorMultiLineActive,
   editorMultiLineMode,
 } from "../../../../../../core/edit/state/publishedValues.ts";
+import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
 import { t } from "../../../../../../i18n/index.ts";
 import { mergeRefs } from "../../../../../platform/mergeRefs.ts";
 import { onboardingAnchorRef } from "../../../../../onboarding/anchors.ts";
@@ -158,7 +159,7 @@ function TimelinePanelEdges({
       ? "events"
       : canvasWidths.notes > 0 && canvasWidths.events === 0
         ? "notes"
-        : mode;
+        : multiLineTimelineArea(mode);
   const width = canvasWidths[area];
   if (!active || !runtime || !width) {
     return null;

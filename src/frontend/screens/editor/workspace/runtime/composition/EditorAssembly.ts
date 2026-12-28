@@ -28,7 +28,7 @@ import { requestActionChoice, requestExitChoice } from "../../../../../overlays/
 import { MODAL_PRIORITY } from "../../../../../overlays/modals/modalQueue.ts";
 import { registerEditorShortcuts } from "../../../../../../core/edit/shortcuts/shortcutCatalog.ts";
 import { shortcutRegistry } from "../../../../../../core/shortcuts/registry.ts";
-import { t } from "../../../../../../i18n/index.ts";
+import { getLanguage, t } from "../../../../../../i18n/index.ts";
 import { openInspector, closeInspector } from "../../../inspector/controller.ts";
 import { nudgeBeat, type Beat } from "../../../../../../core/global/chart/timing/beat.ts";
 import { createEditorHomeRuntime } from "../../../../welcome/editorHome.ts";
@@ -65,6 +65,11 @@ import {
   readEditorRefreshRate,
 } from "../../../../settings/editorDisplaySettings.ts";
 import { bindTimelineNavigation } from "../../timeline/interaction/timelineNavigation.ts";
+import { stageWheelAction } from "../../timeline/interaction/stageWheelOwnership.ts";
+import { freeCameraState } from "../../stage/freeCamera/freeCamera.ts";
+import { curvePreviewMode } from "../../../curveEvents/mode.ts";
+import { samplingSession } from "../../../sampling/samplingSession.ts";
+import { noiseTransformSession } from "../../../../../../core/edit/noise/noiseTransformSession.ts";
 import {
   TimelineZoomAnimator,
   timelineZoomFactor,
@@ -82,9 +87,20 @@ import { values } from "../../../../../../core/state/values.ts";
 import {
   editorLine,
   editorLineSelection,
+  editorMultiLineNoiseIndices,
+  editorMultiLineNoiseTracks,
+  editorNoiseOptions,
+  editorNoiseTimelineActive,
   editorScale,
   editorScaleLive,
+  type EditorNoiseOption,
 } from "../../../../../../core/edit/state/publishedValues.ts";
+import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
+import {
+  blockAreaSelectionKey,
+  selectedBlockAreaId,
+} from "../../../../../../core/edit/noise/blockAreaSelection.ts";
+import { formatNoiseAreaLabel } from "../../../../../../core/global/chart/noise/blockAreaTracks.ts";
 import { connectHitTestApi } from "../../../../../../core/edit/hitTest/api.ts";
 import { connectPreviewApi } from "../../../../../../core/edit/preview/api.ts";
 import {
@@ -276,9 +292,55 @@ export function createEditorAssembly(
    * A selection publication that also changes this context still needs a full
    * publication to refresh the panels that selection alone does not repaint.
    */
+  let lastPublishedNoiseAreas: readonly unknown[] | undefined;
+  let lastPublishedNoiseOptionsRevision = -1;
+  /** Keep toolbar/panel noise options, index filter, and active flag in sync with the session. */
+  function publishNoiseTimelineState(): void {
+    const activeSession = session.current;
+    const areas = activeSession.chart.blockAreaList ?? [];
+    if (
+      areas !== lastPublishedNoiseAreas ||
+      activeSession.contentRevision !== lastPublishedNoiseOptionsRevision
+    ) {
+      lastPublishedNoiseAreas = areas;
+      lastPublishedNoiseOptionsRevision = activeSession.contentRevision;
+      const fallbackNoiseName =
+        getLanguage() === "zh"
+          ? t("editorPanels.noiseArea.groupTitle")
+          : t("editorPanels.noiseArea.inspectorTitle");
+      const options: EditorNoiseOption[] = areas.map((area, index) => {
+        const name = formatNoiseAreaLabel(area, index, {
+          fallbackName: fallbackNoiseName,
+          includeIndex: false,
+        });
+        return {
+          index,
+          key: blockAreaSelectionKey(area, index),
+          name,
+          label: formatNoiseAreaLabel(area, index, { fallbackName: fallbackNoiseName }),
+          color: area.color,
+          isInvert: Boolean(area.isInvert),
+        };
+      });
+      editorNoiseOptions.set(options);
+    }
+    const previousIndices = editorMultiLineNoiseIndices.get();
+    const nextIndices = activeSession.multiLineNoiseIndices;
+    if (
+      previousIndices.length !== nextIndices.length ||
+      previousIndices.some((value, index) => value !== nextIndices[index])
+    ) {
+      editorMultiLineNoiseIndices.set([...nextIndices]);
+    }
+    const noiseActive = activeSession.noiseMode === "single" || activeSession.noiseMode === "multi";
+    if (editorNoiseTimelineActive.get() !== noiseActive) {
+      editorNoiseTimelineActive.set(noiseActive);
+    }
+  }
   let publishedPublicationKey = "";
   /** Repaints the session-derived readouts and panel contents synchronously. */
   function renderSession() {
+    publishNoiseTimelineState();
     const timing = sessionRendererRef.current?.render();
     if (timing) {
       publishedPublicationKey = sessionPublicationKey(session.current);
@@ -290,6 +352,7 @@ export function createEditorAssembly(
   let sessionRenderFrame: TimerHandle | null = null;
   /** Paint the latest coalesced session mode on the next animation frame. */
   function runSessionRender(): void {
+    publishNoiseTimelineState();
     let mode = sessionRenderMode;
     sessionRenderMode = null;
     // A context change that coalesced into a selection publication still has to
@@ -775,7 +838,7 @@ export function createEditorAssembly(
         : target === timeline.eventsCanvas
           ? "events"
           : null;
-    const activeArea = sessionState.multiLineMode === "events" ? "events" : "notes";
+    const activeArea = multiLineTimelineArea(sessionState.multiLineMode);
     if (!area || area !== activeArea || !sessionState.multiLineActive) {
       return false;
     }
@@ -806,7 +869,63 @@ export function createEditorAssembly(
     zoomVertical: zoomTimelineVertically,
     multiLineScroll: scrollMultiLineHorizontally,
   });
-  inputDispatcher.setWheelHandler((event) => timelineNavigation.wheel(event));
+  const baseTimelineWheel = timeline.gestures.onWheel;
+  timeline.gestures.onWheel = (event: WheelEvent): boolean => {
+    const sessionState = session.current;
+    if (
+      sessionState.multiLineActive &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      Math.abs(event.deltaX) > 0 &&
+      Math.abs(event.deltaX) >= Math.abs(event.deltaY)
+    ) {
+      const target = event.target;
+      const area =
+        target === timeline.notesCanvas
+          ? "notes"
+          : target === timeline.eventsCanvas
+            ? "events"
+            : null;
+      const activeArea = multiLineTimelineArea(sessionState.multiLineMode);
+      if (area && area === activeArea) {
+        const canvas = area === "notes" ? timeline.notesCanvas : timeline.eventsCanvas;
+        if (timeline.viewport.panelCount(area) > 1 && canvas.clientWidth > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          const unit = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? canvas.clientWidth : 1;
+          timeline.viewport.panMultiLine(canvas.clientWidth, -event.deltaX * unit, area);
+          return true;
+        }
+      }
+    }
+    return baseTimelineWheel(event);
+  };
+  scope.add(
+    selectedBlockAreaId.subscribe(() => {
+      publishNoiseTimelineState();
+      timeline.changed();
+      invalidate();
+    }),
+  );
+  scope.add(
+    editorMultiLineNoiseTracks.subscribe(() => {
+      timeline.changed();
+      invalidate();
+    }),
+  );
+  inputDispatcher.setWheelHandler((event) => {
+    const action = stageWheelAction({
+      freeCamera: freeCameraState.get().active,
+      curvePreview: curvePreviewMode.get(),
+      sampling: Boolean(samplingSession.get().target),
+      noiseTransform: noiseTransformSession.get().active,
+      defaultPrevented: event.defaultPrevented,
+    });
+    if (action === "camera") {
+      return;
+    }
+    timelineNavigation.wheel(event);
+  });
   // The preview and overview are under the timeline's stage, while progress is
   // a separate toolbar surface. Keep one wheel command so all three surfaces
   // seek the same transport and use the same inversion/acceleration settings.

@@ -16,6 +16,8 @@ export interface StageWheelOwnerFlags {
   readonly curvePreview: boolean;
   /** A live sampling session is attached to the stage. */
   readonly sampling: boolean;
+  /** The stage noise-area transform overlay is active. */
+  readonly noiseTransform?: boolean;
   /** A listener already consumed the event before it reached the stage route. */
   readonly defaultPrevented: boolean;
 }
@@ -28,7 +30,11 @@ export interface StageWheelOwnerFlags {
  * falls through to timeline navigation.
  */
 export function stageWheelAction(flags: StageWheelOwnerFlags): "camera" | "timeline" {
-  return flags.freeCamera || flags.curvePreview || flags.sampling || flags.defaultPrevented
+  return flags.freeCamera ||
+    flags.curvePreview ||
+    flags.sampling ||
+    flags.noiseTransform ||
+    flags.defaultPrevented
     ? "camera"
     : "timeline";
 }

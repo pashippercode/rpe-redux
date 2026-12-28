@@ -19,6 +19,8 @@ import { FreeCameraOverlay } from "../freeCamera/FreeCameraOverlay.tsx";
 import { freeCameraState } from "../freeCamera/freeCamera.ts";
 import { SamplingOverlay } from "../sampling/SamplingOverlay.tsx";
 import { samplingSession } from "../../../sampling/samplingSession.ts";
+import { NoiseTransformOverlay } from "../noiseEdit/NoiseTransformOverlay.tsx";
+import { noiseTransformSession } from "../../../../../../core/edit/noise/noiseTransformSession.ts";
 import { mergeRefs } from "../../../../../platform/mergeRefs.ts";
 import { onboardingAnchorRef } from "../../../../../onboarding/anchors.ts";
 
@@ -40,13 +42,18 @@ export function CanvasStage() {
     () => Boolean(samplingSession.get().target),
     () => false,
   );
+  const noiseTransformActive = useSyncExternalStore(
+    noiseTransformSession.subscribe,
+    () => noiseTransformSession.get().active,
+    () => false,
+  );
   // Keep the callback stable: a new ref on every mode-class render detaches the
   // stage cell during the same commit a child layout effect reads it.
   const stageRef = useMemo(() => mergeRefs(stage, onboardingAnchorRef("stage")), [stage]);
   return (
     <div
       id="stage"
-      className={`stage${curvePreviewActive ? " curve-preview-active" : ""}${freeCameraActive ? " free-camera-active" : ""}${samplingActive ? " sampling-active" : ""}`}
+      className={`stage${curvePreviewActive ? " curve-preview-active" : ""}${freeCameraActive && !noiseTransformActive ? " free-camera-active" : ""}${samplingActive ? " sampling-active" : ""}${noiseTransformActive ? " noise-transform-active" : ""}`}
       ref={stageRef}
     >
       <BatchControlsOverlay />
@@ -59,8 +66,9 @@ export function CanvasStage() {
       <LineInfoOverlay />
       <TrajectoryOverlay />
       <CurveEventsOverlay />
-      <FreeCameraOverlay allowDragging={!samplingActive} />
+      <FreeCameraOverlay allowDragging={!samplingActive && !noiseTransformActive} />
       <SamplingOverlay />
+      <NoiseTransformOverlay />
       <OverlapMenuHost />
     </div>
   );
