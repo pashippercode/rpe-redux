@@ -1,6 +1,6 @@
 /**
  * Regression tests for noise block-area transactions, diffs, virtual active
- * interval round-trips, and selective-undo endpoint conflicts.
+ * interval round-trips, AI policy gates, and selective-undo endpoint conflicts.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -16,10 +16,12 @@ import {
   chartWithEventLists,
   noiseActiveEvents,
 } from "../../../core/edit/events/eventTracks.ts";
+import { aiTransactionIssues } from "../../../core/edit/aiEditingPolicy.ts";
 import { EditorSession } from "../../../core/edit/session/session.ts";
 import { selectiveUndo } from "../../../core/edit/session/selectiveUndo.ts";
 import { computeTransactionDiff } from "../../../core/edit/transaction/diff.ts";
 import { applyChartTransaction } from "../../../core/edit/transaction/preview.ts";
+import { EDITING_FEATURES } from "../../../core/settings/editingFeatureKeys.ts";
 
 const beat = (whole, num = 0, den = 1) => [whole, num, den];
 
@@ -49,6 +51,14 @@ function makeArea(overrides = {}) {
     scaleYEvents: [],
     ...overrides,
   };
+}
+
+function featureMap(overrides = {}) {
+  const map = {};
+  for (const key of EDITING_FEATURES) {
+    map[key] = true;
+  }
+  return { ...map, ...overrides };
 }
 
 test("applyBlockAreas inserts, updates, deletes, normalizes generated ids, and preserves unknown fields", () => {
@@ -425,6 +435,239 @@ test("noiseActiveEvents preserves readyFlash and unknown fields while stripping 
       ),
     );
   }
+});
+
+test("aiEditingPolicy hard-rejects _reduxNoiseLine and gates legacy noise lines, metadata.effects, and blockArea shrinking", () => {
+  const chart = createChart();
+  const legacyLine = setNoiseLineMode(
+    { id: createChartObjectId(), Name: "Legacy Noise", notes: [], eventLayers: [] },
+    "normal",
+  );
+  const legacyEventId = createChartObjectId();
+  legacyLine.eventLayers = [
+    {
+      moveXEvents: [
+        {
+          id: legacyEventId,
+          startTime: beat(0),
+          endTime: beat(1),
+          start: 0,
+          end: 10,
+          easingType: 1,
+        },
+      ],
+    },
+  ];
+  chart.judgeLineList.push(legacyLine);
+  chart.META.effects = [{ id: "fx-1", shader: "bloom" }];
+  const areaId = createChartObjectId();
+  chart.blockAreaList = [
+    makeArea({
+      id: areaId,
+      activeIntervals: [
+        { startTime: beat(0), endTime: beat(2), readyFlash: 0.5 },
+        { startTime: beat(4), endTime: beat(6), readyFlash: 0.5 },
+      ],
+      moveXEvents: [
+        makeEvent(0, 2, 0, 10, { id: "mx-1" }),
+        makeEvent(2, 4, 10, 20, { id: "mx-2" }),
+      ],
+    }),
+  ];
+
+  const request = {
+    lines: {
+      insert: [{ line: { Name: "Noise", _reduxNoiseLine: { version: 2 } } }],
+      update: [{ lineIndex: 0, patch: { _reduxNoiseLine: null } }],
+    },
+    events: {
+      insert: [
+        {
+          lineIndex: 0,
+          eventType: NOISE_ACTIVE_EVENTS,
+          event: { startTime: beat(0), endTime: beat(1), start: 1, end: 1 },
+        },
+        {
+          lineIndex: 1,
+          eventType: "moveXEvents",
+          layer: 0,
+          event: { startTime: beat(2), endTime: beat(3), start: 0, end: 10 },
+        },
+      ],
+      update: [{ id: legacyEventId, patch: { end: 20 } }],
+      move: [
+        {
+          id: "evt-1",
+          lineIndex: 0,
+          eventType: NOISE_ACTIVE_EVENTS,
+        },
+        {
+          id: legacyEventId,
+          lineIndex: 0,
+          eventType: "moveXEvents",
+          layer: 0,
+        },
+      ],
+      delete: [legacyEventId],
+    },
+  };
+
+  const blocked = aiTransactionIssues(request, chart, {
+    allowedFeatures: featureMap({ extendedEvents: false }),
+    allowLineDeletion: false,
+  });
+  assert.deepEqual(
+    blocked.map((item) => item.path),
+    [
+      "lines.insert[0].line._reduxNoiseLine",
+      "lines.update[0].patch._reduxNoiseLine",
+      "events.delete",
+      "events.insert[0].eventType",
+      "events.insert[1]",
+      "events.update[0].id",
+      "events.move[0].eventType",
+      "events.move[1].id",
+      "events.delete[0]",
+    ],
+  );
+  assert.ok(blocked.every((item) => item.code === "ai.feature.restricted"));
+
+  // Even when extendedEvents is enabled, AI writes to _reduxNoiseLine remain hard-rejected.
+  const withExtended = aiTransactionIssues(request, chart, {
+    allowedFeatures: featureMap({ extendedEvents: true }),
+    allowLineDeletion: true,
+  });
+  assert.deepEqual(
+    withExtended.map((item) => item.path),
+    ["lines.insert[0].line._reduxNoiseLine", "lines.update[0].patch._reduxNoiseLine"],
+  );
+  assert.ok(withExtended.every((item) => /blockAreas/u.test(item.message ?? "")));
+
+  // metadata.effects is gated by extendedEvents and allowLineDeletion.
+  assert.deepEqual(
+    aiTransactionIssues({ metadata: { effects: [{ id: "fx-1", shader: "bloom" }] } }, chart, {
+      allowedFeatures: featureMap({ extendedEvents: false }),
+      allowLineDeletion: false,
+    }).map((item) => item.path),
+    ["metadata.effects"],
+  );
+  assert.deepEqual(
+    aiTransactionIssues({ metadata: { effects: [] } }, chart, {
+      allowedFeatures: featureMap({ extendedEvents: true }),
+      allowLineDeletion: false,
+    }).map((item) => item.path),
+    ["metadata.effects"],
+  );
+  assert.deepEqual(
+    aiTransactionIssues({ metadata: { effects: [{ id: "fx-2", shader: "glitch" }] } }, chart, {
+      allowedFeatures: featureMap({ extendedEvents: true }),
+      allowLineDeletion: false,
+    }).map((item) => item.path),
+    ["metadata.effects"],
+  );
+  assert.equal(
+    aiTransactionIssues(
+      {
+        metadata: {
+          effects: [
+            { id: "fx-1", shader: "bloom" },
+            { id: "fx-2", shader: "glitch" },
+          ],
+        },
+      },
+      chart,
+      {
+        allowedFeatures: featureMap({ extendedEvents: true }),
+        allowLineDeletion: false,
+      },
+    ).length,
+    0,
+  );
+  assert.equal(
+    aiTransactionIssues({ metadata: { effects: [] } }, chart, {
+      allowedFeatures: featureMap({ extendedEvents: true }),
+      allowLineDeletion: true,
+    }).length,
+    0,
+  );
+
+  // blockAreas.update cannot clear or shrink existing intervals or event tracks when deletion is off.
+  const shrinkIssues = aiTransactionIssues(
+    {
+      blockAreas: {
+        update: [
+          {
+            id: areaId,
+            patch: {
+              activeIntervals: [{ startTime: beat(0), endTime: beat(2), readyFlash: 0.5 }],
+              moveXEvents: [],
+            },
+          },
+        ],
+      },
+    },
+    chart,
+    {
+      allowedFeatures: featureMap({ extendedEvents: true }),
+      allowLineDeletion: false,
+    },
+  );
+  assert.deepEqual(
+    shrinkIssues.map((item) => item.path),
+    ["blockAreas.update[0].patch.activeIntervals", "blockAreas.update[0].patch.moveXEvents"],
+  );
+  assert.ok(shrinkIssues.every((item) => item.code === "ai.feature.restricted"));
+  assert.ok(
+    shrinkIssues.every((item) => /Deleting existing chart content/u.test(item.message ?? "")),
+  );
+
+  // Extending existing arrays is allowed while deletion is off.
+  const extendIssues = aiTransactionIssues(
+    {
+      blockAreas: {
+        update: [
+          {
+            id: areaId,
+            patch: {
+              activeIntervals: [
+                { startTime: beat(0), endTime: beat(2), readyFlash: 0.5 },
+                { startTime: beat(4), endTime: beat(6), readyFlash: 0.5 },
+                { startTime: beat(8), endTime: beat(10), readyFlash: 0.5 },
+              ],
+              moveXEvents: [
+                makeEvent(0, 2, 0, 10, { id: "mx-1" }),
+                makeEvent(2, 4, 10, 20, { id: "mx-2" }),
+                makeEvent(4, 6, 20, 30, { id: "mx-3" }),
+              ],
+            },
+          },
+        ],
+      },
+    },
+    chart,
+    {
+      allowedFeatures: featureMap({ extendedEvents: true }),
+      allowLineDeletion: false,
+    },
+  );
+  assert.equal(extendIssues.length, 0);
+
+  // Shrinking is permitted when allowLineDeletion is explicitly on.
+  assert.equal(
+    aiTransactionIssues(
+      {
+        blockAreas: {
+          update: [{ id: areaId, patch: { activeIntervals: [], moveXEvents: [] } }],
+        },
+      },
+      chart,
+      {
+        allowedFeatures: featureMap({ extendedEvents: true }),
+        allowLineDeletion: true,
+      },
+    ).length,
+    0,
+  );
 });
 
 test("selectiveUndo conflicts on opposite blockArea appearTime/disappearTime edits and merges independent fields", () => {

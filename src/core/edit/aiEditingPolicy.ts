@@ -8,16 +8,22 @@
  */
 import { EXTENDED_TYPES } from "../global/chart/chart.ts";
 import type { ChartObjectId } from "../global/chart/identity.ts";
+import { NOISE_LINE_FIELD } from "../global/chart/noise/noiseLineSettings.ts";
+import { isDenseBeat, normalizeBeat, toBeat } from "../global/chart/timing/beat.ts";
 import { mcpAllowLineDeletion } from "../mcp/enabled.ts";
 import type { EditingFeature } from "../settings/editingFeatureKeys.ts";
 import { aiEditingFeatureStates } from "../settings/editingAiAccess.ts";
 import { isRecord } from "../utils/guards.ts";
+import { NOISE_ACTIVE_EVENTS } from "./events/eventTracks.ts";
 import type { TransactionIssue } from "./transaction/contract.ts";
 import { findEvent } from "./transaction/locations.ts";
 
-/** The part of a chart this policy reads: event ownership and layer. */
+/** The part of a chart this policy reads: ownership, metadata effects, block areas, and tempo entries. */
 export interface AiPolicyChart {
   readonly judgeLineList?: readonly unknown[];
+  readonly BPMList?: readonly unknown[];
+  readonly META?: unknown;
+  readonly blockAreaList?: readonly unknown[];
 }
 
 /** Optional high-risk gate overrides used by `McpRuntime` and tests. */
@@ -77,6 +83,12 @@ const BLOCK_AREA_EVENT_TRACKS = Object.freeze([
   "scaleYEvents",
 ] as const);
 
+/** Fields on a block area whose shrinkage or clearing counts as deleting existing content. */
+const BLOCK_AREA_CONTENT_ARRAYS = Object.freeze([
+  "activeIntervals",
+  ...BLOCK_AREA_EVENT_TRACKS,
+] as const);
+
 /** Judge-line fields gated by the line property switches. */
 export const LINE_FIELD_FEATURES: Readonly<Record<string, EditingFeature>> = Object.freeze({
   bpmfactor: "lineBpmFactor",
@@ -89,6 +101,52 @@ export const LINE_FIELD_FEATURES: Readonly<Record<string, EditingFeature>> = Obj
   attachUI: "lineExtended",
   anchor: "lineAnchor",
 });
+
+/** Hard rejection for legacy `_reduxNoiseLine` writes regardless of feature switches. */
+function legacyNoiseLineRejected(path: string): TransactionIssue {
+  return Object.freeze({
+    code: "ai.feature.restricted",
+    path,
+    message: "Legacy _reduxNoiseLine writes are disabled for AI; use native blockAreas instead",
+  });
+}
+
+/** True when a stored judge line still carries a non-null legacy `_reduxNoiseLine` marker. */
+function isLegacyNoiseLine(line: unknown): boolean {
+  return (
+    isRecord(line) &&
+    Object.hasOwn(line, NOISE_LINE_FIELD) &&
+    line[NOISE_LINE_FIELD] !== undefined &&
+    line[NOISE_LINE_FIELD] !== null
+  );
+}
+
+/** True when a transaction target references a legacy `_reduxNoiseLine` judge line. */
+function targetsLegacyNoiseLine(
+  chart: AiPolicyChart | null | undefined,
+  target: Record<string, unknown>,
+): boolean {
+  if (!chart || !Array.isArray(chart.judgeLineList)) {
+    return false;
+  }
+  const hasLineId = typeof target.lineId === "string" && target.lineId.length > 0;
+  const hasLineIndex =
+    typeof target.lineIndex === "number" &&
+    Number.isSafeInteger(target.lineIndex) &&
+    target.lineIndex >= 0;
+  if (hasLineId) {
+    const byId = chart.judgeLineList.find((line) => isRecord(line) && line.id === target.lineId);
+    if (isLegacyNoiseLine(byId)) {
+      return true;
+    }
+  }
+  if (hasLineIndex) {
+    if (isLegacyNoiseLine(chart.judgeLineList[target.lineIndex as number])) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Stable issue for one restricted write. The message stays deliberately broad. */
 function restricted(path: string): TransactionIssue {
@@ -126,9 +184,11 @@ function checkFields(
   }
 }
 
-/** True when the track is stored under `line.extended`. */
+/** True when the track is stored under `line.extended` or virtual noise activation. */
 function isExtendedTrack(eventType: string): boolean {
-  return (EXTENDED_TYPES as readonly string[]).includes(eventType);
+  return (
+    eventType === NOISE_ACTIVE_EVENTS || (EXTENDED_TYPES as readonly string[]).includes(eventType)
+  );
 }
 
 /** Append issues for an event that already lives on a gated track. */
@@ -152,7 +212,8 @@ function checkExistingEvent(
   }
   if (
     (typeof located.track === "string" && isExtendedTrack(located.track)) ||
-    located.layerIndex === -1
+    located.layerIndex === -1 ||
+    isLegacyNoiseLine(located.line?.line)
   ) {
     if (!allowed.extendedEvents) {
       issues.push(restricted(path));
@@ -166,15 +227,17 @@ function checkExistingEvent(
   }
 }
 
-/** Append issues for an event being inserted on a gated track or layer. */
+/** Append issues for an event being inserted on a gated track, layer, or legacy noise line. */
 function checkInsertedEvent(
   entry: Record<string, unknown>,
+  chart: AiPolicyChart | null | undefined,
   path: string,
   allowed: Readonly<Record<EditingFeature, boolean>>,
   issues: TransactionIssue[],
 ): void {
   const eventType = entry.eventType;
-  if (typeof eventType === "string" && isExtendedTrack(eventType) && !allowed.extendedEvents) {
+  const extendedTrack = typeof eventType === "string" && isExtendedTrack(eventType);
+  if (extendedTrack && !allowed.extendedEvents) {
     issues.push(restricted(`${path}.eventType`));
   }
   const layer = entry.layer;
@@ -182,6 +245,86 @@ function checkInsertedEvent(
     issues.push(restricted(`${path}.layer`));
   } else if (typeof layer === "number" && layer > 0 && !allowed.eventLayers) {
     issues.push(restricted(`${path}.layer`));
+  }
+  if (!extendedTrack && layer !== "extended" && !allowed.extendedEvents) {
+    if (targetsLegacyNoiseLine(chart, entry)) {
+      issues.push(restricted(path));
+    }
+  }
+}
+
+/** Reduce a valid beat triple to an exact canonical `numerator/denominator` key. */
+function canonicalBeatKey(value: unknown): string | null {
+  if (!isDenseBeat(value)) {
+    return null;
+  }
+  const whole = BigInt(value[0]);
+  const num = BigInt(value[1]);
+  const den = BigInt(value[2]);
+  let totalNum = whole * den + num;
+  let totalDen = den;
+  let a = totalNum < 0n ? -totalNum : totalNum;
+  let b = totalDen;
+  while (b !== 0n) {
+    const rest = a % b;
+    a = b;
+    b = rest;
+  }
+  if (a > 1n) {
+    totalNum /= a;
+    totalDen /= a;
+  }
+  return `${totalNum}/${totalDen}`;
+}
+
+/** Count valid beat keys in a BPM entry array without throwing on malformed input. */
+function bpmBeatCounts(list: readonly unknown[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of list) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const key = canonicalBeatKey(entry.startTime);
+    if (!key) {
+      continue;
+    }
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Check whether a full-list `timing.bpmList` replacement clears or drops existing BPM entries. */
+function checkTimingReplacement(
+  raw: unknown,
+  chart: AiPolicyChart | null | undefined,
+  allowChartDeletion: boolean,
+  issues: TransactionIssue[],
+): void {
+  if (allowChartDeletion || !isRecord(raw) || !Array.isArray(raw.bpmList)) {
+    return;
+  }
+  if (raw.bpmList.length === 0) {
+    issues.push(chartDeletionRestricted("timing.bpmList"));
+    return;
+  }
+  if (chart === undefined) {
+    issues.push(policyUnavailable("timing.bpmList"));
+    return;
+  }
+  if (!chart || !Array.isArray(chart.BPMList) || chart.BPMList.length === 0) {
+    return;
+  }
+  if (raw.bpmList.length < chart.BPMList.length) {
+    issues.push(chartDeletionRestricted("timing.bpmList"));
+    return;
+  }
+  const existing = bpmBeatCounts(chart.BPMList);
+  const incoming = bpmBeatCounts(raw.bpmList);
+  for (const [beatKey, count] of existing) {
+    if ((incoming.get(beatKey) ?? 0) < count) {
+      issues.push(chartDeletionRestricted("timing.bpmList"));
+      return;
+    }
   }
 }
 
@@ -225,6 +368,186 @@ function checkShaderPayload(
         allowed,
         issues,
       );
+    }
+  }
+}
+
+/** Count string object ids present in an array so replacements cannot silently drop ids. */
+function stringIdCounts(list: readonly unknown[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of list) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || entry.id.length === 0) {
+      continue;
+    }
+    counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** True when `incoming` clears, shrinks, or drops any existing id from `existing`. */
+function shrinksOrDropsIds(existing: readonly unknown[], incoming: unknown): boolean {
+  if (!Array.isArray(incoming) || incoming.length === 0 || incoming.length < existing.length) {
+    return true;
+  }
+  const existingIds = stringIdCounts(existing);
+  if (existingIds.size === 0) {
+    return false;
+  }
+  const incomingIds = stringIdCounts(incoming);
+  for (const [id, count] of existingIds) {
+    if ((incomingIds.get(id) ?? 0) < count) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Build a normalized multiset key for one noise active interval's `(startTime, endTime)`. */
+function intervalRangeKey(entry: unknown): string | null {
+  if (!isRecord(entry)) {
+    return null;
+  }
+  try {
+    const start = normalizeBeat(toBeat(entry.startTime as number | readonly number[]));
+    const end = normalizeBeat(toBeat(entry.endTime as number | readonly number[]));
+    return `${start[0]}:${start[1]}/${start[2]}..${end[0]}:${end[1]}/${end[2]}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Count normalized `(startTime, endTime)` keys carried by a noise `activeIntervals` array. */
+function intervalRangeCounts(entries: readonly unknown[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const key = intervalRangeKey(entry);
+    if (key !== null) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/** True when `incoming` clears, shrinks, or replaces any existing active interval span. */
+function shrinksOrDropsIntervals(existing: readonly unknown[], incoming: unknown): boolean {
+  if (!Array.isArray(incoming) || incoming.length === 0 || incoming.length < existing.length) {
+    return true;
+  }
+  const existingKeys = intervalRangeCounts(existing);
+  if (existingKeys.size === 0) {
+    return false;
+  }
+  const incomingKeys = intervalRangeCounts(incoming);
+  for (const [key, count] of existingKeys) {
+    if ((incomingKeys.get(key) ?? 0) < count) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Gate `metadata.effects` behind `extendedEvents`, payload checks, and deletion rules. */
+function checkMetadataEffects(
+  metadata: unknown,
+  chart: AiPolicyChart | null | undefined,
+  allowed: Readonly<Record<EditingFeature, boolean>>,
+  allowChartDeletion: boolean,
+  issues: TransactionIssue[],
+): void {
+  if (!isRecord(metadata) || !Object.hasOwn(metadata, "effects")) {
+    return;
+  }
+  const path = "metadata.effects";
+  if (!allowed.extendedEvents) {
+    issues.push(restricted(path));
+  }
+  const incoming = metadata.effects;
+  if (Array.isArray(incoming)) {
+    for (const [index, entry] of incoming.entries()) {
+      checkShaderPayload(entry, `${path}[${index}]`, allowed, issues);
+    }
+  }
+  if (!allowed.extendedEvents || allowChartDeletion) {
+    return;
+  }
+  if (chart === undefined) {
+    issues.push(policyUnavailable(path));
+    return;
+  }
+  const meta = chart && isRecord(chart.META) ? chart.META : null;
+  const existing = meta && Array.isArray(meta.effects) ? meta.effects : [];
+  if (!Array.isArray(incoming)) {
+    issues.push(chartDeletionRestricted(path));
+    return;
+  }
+  if (existing.length > 0 && shrinksOrDropsIds(existing, incoming)) {
+    issues.push(chartDeletionRestricted(path));
+  }
+}
+
+/** Resolve all candidate block areas referenced by one update entry's id and/or index. */
+function targetBlockAreas(
+  chart: AiPolicyChart | null,
+  entry: Record<string, unknown>,
+): Record<string, unknown>[] {
+  if (!chart || !Array.isArray(chart.blockAreaList)) {
+    return [];
+  }
+  const targets: Record<string, unknown>[] = [];
+  if (typeof entry.id === "string" && entry.id.length > 0) {
+    const byId = chart.blockAreaList.find((item) => isRecord(item) && item.id === entry.id);
+    if (isRecord(byId)) {
+      targets.push(byId);
+    }
+  }
+  if (typeof entry.index === "number" && Number.isSafeInteger(entry.index) && entry.index >= 0) {
+    const byIndex = chart.blockAreaList[entry.index];
+    if (isRecord(byIndex) && !targets.includes(byIndex)) {
+      targets.push(byIndex);
+    }
+  }
+  return targets;
+}
+
+/** Prevent `blockAreas.update` from clearing or shrinking existing intervals or tracks when deletion is off. */
+function checkBlockAreaUpdateDeletions(
+  raw: unknown,
+  chart: AiPolicyChart | null | undefined,
+  allowed: Readonly<Record<EditingFeature, boolean>>,
+  allowChartDeletion: boolean,
+  issues: TransactionIssue[],
+): void {
+  if (!allowed.extendedEvents || allowChartDeletion || !isRecord(raw)) {
+    return;
+  }
+  for (const [index, entry] of operations(raw.update).entries()) {
+    if (!isRecord(entry) || !isRecord(entry.patch)) {
+      continue;
+    }
+    const patch = entry.patch;
+    const guardedFields = BLOCK_AREA_CONTENT_ARRAYS.filter((field) => Object.hasOwn(patch, field));
+    if (guardedFields.length === 0) {
+      continue;
+    }
+    const patchPath = `blockAreas.update[${index}].patch`;
+    if (chart === undefined) {
+      issues.push(policyUnavailable(patchPath));
+      continue;
+    }
+    const targets = targetBlockAreas(chart, entry);
+    for (const field of guardedFields) {
+      const hasShrink = targets.some((target) => {
+        const existing = target[field];
+        if (!Array.isArray(existing) || existing.length === 0) {
+          return false;
+        }
+        return field === "activeIntervals"
+          ? shrinksOrDropsIntervals(existing, patch[field])
+          : shrinksOrDropsIds(existing, patch[field]);
+      });
+      if (hasShrink) {
+        issues.push(chartDeletionRestricted(`${patchPath}.${field}`));
+      }
     }
   }
 }
@@ -315,12 +638,18 @@ export function aiTransactionIssues(
   const allowLineDeletion = options.allowLineDeletion ?? mcpAllowLineDeletion();
   const issues: TransactionIssue[] = [];
 
+  checkTimingReplacement(request.timing, chart, allowLineDeletion, issues);
+  checkMetadataEffects(request.metadata, chart, allowed, allowLineDeletion, issues);
+
   if (isRecord(request.lines)) {
     if (operations(request.lines.delete).length > 0 && !allowLineDeletion) {
       issues.push(chartDeletionRestricted("lines.delete"));
     }
     for (const [index, entry] of operations(request.lines.insert).entries()) {
       if (isRecord(entry)) {
+        if (isRecord(entry.line) && Object.hasOwn(entry.line, NOISE_LINE_FIELD)) {
+          issues.push(legacyNoiseLineRejected(`lines.insert[${index}].line.${NOISE_LINE_FIELD}`));
+        }
         checkFields(
           entry.line,
           LINE_FIELD_FEATURES,
@@ -332,6 +661,9 @@ export function aiTransactionIssues(
     }
     for (const [index, entry] of operations(request.lines.update).entries()) {
       if (isRecord(entry)) {
+        if (isRecord(entry.patch) && Object.hasOwn(entry.patch, NOISE_LINE_FIELD)) {
+          issues.push(legacyNoiseLineRejected(`lines.update[${index}].patch.${NOISE_LINE_FIELD}`));
+        }
         checkFields(
           entry.patch,
           LINE_FIELD_FEATURES,
@@ -391,7 +723,7 @@ export function aiTransactionIssues(
         continue;
       }
       const path = `events.insert[${index}]`;
-      checkInsertedEvent(entry, path, allowed, issues);
+      checkInsertedEvent(entry, chart, path, allowed, issues);
       checkFields(entry.event, EVENT_FIELD_FEATURES, `${path}.event`, allowed, issues);
     }
     for (const [index, entry] of operations(request.events.update).entries()) {
@@ -408,7 +740,7 @@ export function aiTransactionIssues(
       }
       const path = `events.move[${index}]`;
       checkExistingEvent(chart, entry.id, `${path}.id`, allowed, issues);
-      checkInsertedEvent(entry, path, allowed, issues);
+      checkInsertedEvent(entry, chart, path, allowed, issues);
       checkFields(entry.patch, EVENT_FIELD_FEATURES, `${path}.patch`, allowed, issues);
     }
     for (const [index, id] of operations(request.events.delete).entries()) {
@@ -451,6 +783,7 @@ export function aiTransactionIssues(
     allowLineDeletion,
     checkBlockAreaPayload,
   );
+  checkBlockAreaUpdateDeletions(request.blockAreas, chart, allowed, allowLineDeletion, issues);
   checkRootExtendedCollection(
     request.markers,
     "markers",

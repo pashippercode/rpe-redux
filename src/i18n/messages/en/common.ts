@@ -58,6 +58,8 @@ export default {
     "Provide at least {count} candidate judge lines for the random pick.",
   "extensions.parameters.judgeLine.unavailable":
     "This chart has fewer than {count} judge lines available.",
+  "extensions.parameters.blockArea.invalid": "Enter #index values like #0 or #0-3.",
+  "extensions.parameters.blockArea.outOfRange": "Index out of range (total {count}).",
   "extensions.parameters.select.invalid": "Choose one of the available options.",
   "extensions.parameters.color.invalid": "Enter a colour in #rrggbb format.",
   "extensions.parameters.beat.invalid": "Enter a valid beat.",

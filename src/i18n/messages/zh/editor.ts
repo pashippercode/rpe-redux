@@ -393,7 +393,7 @@ export default {
   "editorPanels.aiPresence.change.note": "{count} 个音符",
   "editorPanels.aiPresence.change.event": "{count} 条事件",
   "editorPanels.aiPresence.change.shaderEvent": "{count} 条着色器事件",
-  "editorPanels.aiPresence.change.blockArea": "{count} 个屏蔽区域",
+  "editorPanels.aiPresence.change.blockArea": "{count} 个噪域",
   "editorPanels.aiPresence.change.marker": "{count} 个标记",
   "editorPanels.aiPresence.change.metadata": "谱面信息",
   "editorPanels.aiPresence.change.timing": "BPM 时值",
