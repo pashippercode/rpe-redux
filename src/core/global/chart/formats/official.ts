@@ -402,6 +402,7 @@ function clampOrderedBeat(beat: Beat, floor: Beat): Beat {
 function buildOfficialBlockTrack(
   points: readonly OfficialTrackPoint[],
   kind: "move" | "rotate" | "scale",
+  defaultValue: number,
   appearSec: number,
   disappearSec: number,
   toBeat: (seconds: number) => Beat,
@@ -438,19 +439,24 @@ function buildOfficialBlockTrack(
   };
   const first = points[0];
   if (points.length === 1) {
-    const s = toBeat(Math.min(appearSec, first.time));
+    if (first.time > appearSec) {
+      push(toBeat(appearSec), toBeat(first.time), defaultValue, defaultValue, 1, first.anchor);
+    }
+    const s = toBeat(first.time);
     push(s, toBeat(Math.max(first.time, disappearSec)), first.value, first.value, 1, first.anchor);
     return events;
   }
-  if (first.easeType !== 14 && (first.time > appearSec || first.easeType === 13)) {
-    const s = toBeat(Math.min(appearSec, first.time));
-    push(s, toBeat(first.time), first.value, first.value, 1, first.anchor);
+  if (first.time > appearSec) {
+    push(toBeat(appearSec), toBeat(first.time), defaultValue, defaultValue, 1, first.anchor);
+  }
+  if (first.easeType === 13) {
+    const firstTime = toBeat(first.time);
+    push(firstTime, firstTime, first.value, first.value, 1, first.anchor);
   }
   for (let i = 0; i + 1 < points.length; i += 1) {
     const curr = points[i];
     const next = points[i + 1];
-    const startSec = i === 0 && curr.easeType === 14 ? Math.min(appearSec, curr.time) : curr.time;
-    const s = toBeat(startSec);
+    const s = toBeat(curr.time);
     const e = clampOrderedBeat(toBeat(next.time), s);
     const { value: v0, easeType, anchor } = curr;
     const v1 = next.value;
@@ -576,8 +582,12 @@ function parseOfficialBlockArea(
   const disappearTime = clampOrderedBeat(toBeat(disappearSec), disableTime);
   const hasInterval =
     disableSec > enableSec || (appearSec < enableSec && enableSec <= disappearSec);
-  const build = (pts: readonly OfficialTrackPoint[], kind: "move" | "rotate" | "scale") =>
-    buildOfficialBlockTrack(pts, kind, appearSec, disappearSec, toBeat, warnings);
+  const build = (
+    pts: readonly OfficialTrackPoint[],
+    kind: "move" | "rotate" | "scale",
+    defaultValue: number,
+  ) => buildOfficialBlockTrack(pts, kind, defaultValue, appearSec, disappearSec, toBeat, warnings);
+  const base = rpePoint({ x: (bl.x + tr.x) / 2, y: (bl.y + tr.y) / 2 });
   return {
     Name: "",
     bottomLeft: rpePoint(bl),
@@ -588,11 +598,11 @@ function parseOfficialBlockArea(
       ? [{ startTime: enableTime, endTime: disableTime, readyFlash: OFFICIAL_BLOCK_READY_FLASH }]
       : [],
     isInvert: isSubtract,
-    moveXEvents: build(moveX, "move"),
-    moveYEvents: build(moveY, "move"),
-    rotateEvents: build(rotatePts, "rotate"),
-    scaleXEvents: build(scaleX, "scale"),
-    scaleYEvents: build(scaleY, "scale"),
+    moveXEvents: build(moveX, "move", base.x),
+    moveYEvents: build(moveY, "move", base.y),
+    rotateEvents: build(rotatePts, "rotate", 0),
+    scaleXEvents: build(scaleX, "scale", 1),
+    scaleYEvents: build(scaleY, "scale", 1),
   };
 }
 

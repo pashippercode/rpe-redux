@@ -76,9 +76,16 @@ function referenceOfficialCorners(area, t, aspect) {
   let sy = 1;
 
   const scaleEvents = [...(area.scaleEvents ?? [])].sort((a, b) => a.time - b.time);
-  if (scaleEvents.length) {
+  if (scaleEvents.length && t >= scaleEvents[0].time) {
     sx = scaleEvents[0].scale.x;
     sy = scaleEvents[0].scale.y;
+    if (scaleEvents[0].time > (area.appearTime ?? 0)) {
+      const anchor = world(scaleEvents[0].anchor);
+      center = {
+        x: anchor.x + (center.x - anchor.x) * safeDiv(sx, 1),
+        y: anchor.y + (center.y - anchor.y) * safeDiv(sy, 1),
+      };
+    }
     for (let i = 0; i + 1 < scaleEvents.length; i += 1) {
       const e = scaleEvents[i];
       const next = scaleEvents[i + 1];
@@ -103,8 +110,16 @@ function referenceOfficialCorners(area, t, aspect) {
 
   let angleDeg = 0;
   const rotateEvents = [...(area.rotateEvents ?? [])].sort((a, b) => a.time - b.time);
-  if (rotateEvents.length) {
+  if (rotateEvents.length && t >= rotateEvents[0].time) {
     angleDeg = rotateEvents[0].rotation;
+    if (rotateEvents[0].time > (area.appearTime ?? 0)) {
+      const anchor = world(rotateEvents[0].anchor);
+      const rotated = rotateVec(
+        { x: center.x - anchor.x, y: center.y - anchor.y },
+        (angleDeg * Math.PI) / 180,
+      );
+      center = { x: anchor.x + rotated.x, y: anchor.y + rotated.y };
+    }
     for (let i = 0; i + 1 < rotateEvents.length; i += 1) {
       const e = rotateEvents[i];
       const next = rotateEvents[i + 1];
@@ -126,8 +141,13 @@ function referenceOfficialCorners(area, t, aspect) {
   }
 
   const moveEvents = [...(area.moveEvents ?? [])].sort((a, b) => a.time - b.time);
-  if (moveEvents.length) {
-    let pos = moveEvents[0].endPosition;
+  const moveDefault = {
+    x: ((area.bottomLeftPercentage?.x ?? 0) + (area.topRightPercentage?.x ?? 0)) / 2,
+    y: ((area.bottomLeftPercentage?.y ?? 0) + (area.topRightPercentage?.y ?? 0)) / 2,
+  };
+  let pos = moveDefault;
+  if (moveEvents.length && t >= moveEvents[0].time) {
+    pos = moveEvents[0].endPosition;
     for (let i = 0; i + 1 < moveEvents.length; i += 1) {
       const e = moveEvents[i];
       const next = moveEvents[i + 1];
@@ -145,9 +165,9 @@ function referenceOfficialCorners(area, t, aspect) {
         break;
       }
     }
-    const moved = world(pos);
-    center = { x: center.x + moved.x - base.x, y: center.y + moved.y - base.y };
   }
+  const moved = world(pos);
+  center = { x: center.x + moved.x - base.x, y: center.y + moved.y - base.y };
 
   const sizeX = (hi.x - lo.x) * sx;
   const sizeY = (hi.y - lo.y) * sy;
@@ -494,6 +514,40 @@ test("matches official BlockArea::pose across anchored scale, rotate, move, unso
   }
 });
 
+test("keeps the default pose before the first keyframe, including a first One step", () => {
+  const { chart } = parseOfficialChart(
+    makeOfficialDoc({
+      blockAreaList: [
+        {
+          bottomLeftPercentage: { x: 0.2, y: 0.4 },
+          topRightPercentage: { x: 0.8, y: 0.6 },
+          appearTime: 0,
+          enableTime: 0,
+          disableTime: 4,
+          disappearTime: 5,
+          isSubtract: false,
+          moveEvents: [
+            { time: 1, endPosition: { x: 0.2, y: 0.5 }, easeTypeX: 14, easeTypeY: 14 },
+            { time: 2, endPosition: { x: 0.8, y: 0.5 }, easeTypeX: 0, easeTypeY: 0 },
+          ],
+          rotateEvents: [{ time: 1, anchor: { x: 0.5, y: 0.5 }, rotation: 90, easeType: 14 }],
+          scaleEvents: [
+            {
+              time: 1,
+              anchor: { x: 0.5, y: 0.5 },
+              scale: { x: 2, y: 2 },
+              easeTypeX: 14,
+              easeTypeY: 14,
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  const runtime = new NoiseAreaRuntime(chart.blockAreaList[0], new TempoMap(chart.BPMList), 1);
+  assert.deepEqual(runtime.sample(0.5).points[0], { x: -405, y: -90 });
+});
+
 test("maps all official easeTypes 0..14 accurately including Quint InOut split and Zero/One steps", () => {
   const expectedSimpleRpe = [1, 5, 4, 7, 9, 8, 12, 11, 10, 13, 15, 14];
   for (let easeType = 0; easeType <= 14; easeType += 1) {
@@ -643,8 +697,9 @@ test("handles single-keyframe tracks, zero-crossing Quint InOut scale warning, a
   const { chart, warnings } = parseOfficialChart(doc);
   assert.ok(warnings.some((w) => w.includes("zero-crossing Quint InOut")));
   const area = chart.blockAreaList[0];
-  assert.equal(area.rotateEvents.length, 1);
-  assert.equal(area.rotateEvents[0].start, -90);
+  assert.equal(area.rotateEvents.length, 2);
+  assert.equal(area.rotateEvents[0].start, 0);
+  assert.equal(area.rotateEvents[1].start, -90);
   assert.equal(area.scaleXEvents[0].easingType, 13);
   assert.deepEqual(
     area.scaleYEvents.map((ev) => ev.easingType),
