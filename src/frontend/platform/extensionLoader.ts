@@ -32,11 +32,13 @@ import {
   consumeExtensionSafeModeRequest,
   EMPTY_EXTENSION_STARTUP_DIAGNOSTICS,
   isSafePackageFilePath,
+  pruneRetiredExtensionPreferences,
   readExtensionBootMarker,
   summarizeExtensionStartup,
   writeExtensionBootMarker,
   type ExtensionStartupFailure,
 } from "../../core/extensions/extensionRuntimeSupport.ts";
+import { createExtensionStartupPassRunner } from "../../core/extensions/extensionStartupPass.ts";
 import { preferences } from "../../core/state/preferences.ts";
 import { errorMessage } from "../../core/utils/errors.ts";
 import { utf8ByteLength } from "../../core/utils/text.ts";
@@ -127,8 +129,7 @@ let startupState: ExtensionStartupState = Object.freeze({
   activations: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.activations,
 });
 let startupComplete = false;
-/** True only between the start and end of one `loadPackagedExtensions()` pass. */
-let startupPassActive = false;
+const startupPass = createExtensionStartupPassRunner();
 let startupResults: ExtensionOperationResult[] = [];
 let startupCaughtFailures: ExtensionStartupFailure[] = [];
 
@@ -147,14 +148,14 @@ function updateStartupState(next: ExtensionStartupState): void {
 
 /** Record one operation result while the startup pass is collecting evidence. */
 function recordStartupResult(result: ExtensionOperationResult): void {
-  if (startupPassActive) {
+  if (startupPass.isActive()) {
     startupResults.push(result);
   }
 }
 
 /** Record a package load error the runtime did not turn into a result. */
 function recordStartupFailure(failure: ExtensionStartupFailure): void {
-  if (startupPassActive) {
+  if (startupPass.isActive()) {
     startupCaughtFailures.push(failure);
   }
 }
@@ -645,6 +646,19 @@ async function loadBundledExtensions(enableDefaults = true): Promise<void> {
         }
         clearStaleExtensionRemoved(preferences, manifest.id, identity);
       }
+      const manifestId = manifest.id;
+      const existing = extensionRuntime.list().find((entry) => entry.manifest.id === manifestId);
+      if (existing) {
+        if (
+          existing.verifiedBuiltin &&
+          verifiedBuiltin &&
+          enableDefaults &&
+          existing.status !== "enabled"
+        ) {
+          await enableDefaultBuiltin(manifest);
+        }
+        continue;
+      }
       await registerReview(manifest, "bundled", null, fingerprint, [
         { path: "manifest.json", text: manifestRaw },
         ...(translationRaw === undefined
@@ -712,8 +726,9 @@ async function loadPortableExtensions(
   skipExisting = false,
   forceIds: readonly string[] = [],
   enableDefaults = true,
+  preloadedPackages?: readonly PackagedExtension[],
 ): Promise<void> {
-  const packages = await invoke<PackagedExtension[]>("list_extensions");
+  const packages = preloadedPackages ?? (await invoke<PackagedExtension[]>("list_extensions"));
   const trust = await bundledTrust();
   for (const packaged of packages) {
     try {
@@ -1173,100 +1188,106 @@ export async function readUserExtension(file: File): Promise<DeferredExtensionMo
  * watchdog. A one-shot request from the startup failure screen is consumed here
  * and keeps the pass metadata-only.
  */
-export async function loadPackagedExtensions(): Promise<void> {
+export function loadPackagedExtensions(): Promise<void> {
+  if (startupPass.current() || startupPass.isActive()) {
+    return startupPass.current() ?? Promise.resolve();
+  }
   const previousSafeMode = startupState.safeMode;
   const previousSafeReason = startupState.reason;
-  startupPassActive = true;
-  resetStartupDiagnostics();
-  try {
-    const parameters = new URL(location.href).searchParams;
-    // `mods=off` is the legacy spelling of the `extensions=off` safe-mode switch.
-    const querySafe = parameters.get("extensions") === "off" || parameters.get("mods") === "off";
-    let flagSafe = false;
-    if (isTauri()) {
-      try {
-        flagSafe = await invoke<boolean>("extension_safe_mode");
-      } catch {
-        flagSafe = false;
+  return startupPass.run(async () => {
+    try {
+      resetStartupDiagnostics();
+      pruneRetiredExtensionPreferences(preferences);
+      const parameters = new URL(location.href).searchParams;
+      // `mods=off` is the legacy spelling of the `extensions=off` safe-mode switch.
+      const querySafe = parameters.get("extensions") === "off" || parameters.get("mods") === "off";
+      let flagSafe = false;
+      if (isTauri()) {
+        try {
+          flagSafe = await invoke<boolean>("extension_safe_mode");
+        } catch {
+          flagSafe = false;
+        }
       }
-    }
-    const requested = consumeExtensionSafeModeRequest(preferences) !== null;
-    const interrupted = readExtensionBootMarker(preferences) !== null;
-    // First match wins: URL, host flag, one-shot request, then the unfinished
-    // pass. A retry inside a safe-mode launch stays safe even after the request
-    // has been consumed; a page reload starts a new pass with the request gone.
-    const reason: ExtensionSafeModeReason = querySafe
-      ? "query"
-      : flagSafe
-        ? "flag"
-        : requested
-          ? "request"
-          : interrupted
-            ? "interrupted"
-            : previousSafeMode
-              ? previousSafeReason
-              : null;
-    if (reason) {
+      const requested = consumeExtensionSafeModeRequest(preferences) !== null;
+      const interrupted = readExtensionBootMarker(preferences) !== null;
+      // First match wins: URL, host flag, one-shot request, then the unfinished
+      // pass. A retry inside a safe-mode launch stays safe even after the request
+      // has been consumed; a page reload starts a new pass with the request gone.
+      const reason: ExtensionSafeModeReason = querySafe
+        ? "query"
+        : flagSafe
+          ? "flag"
+          : requested
+            ? "request"
+            : interrupted
+              ? "interrupted"
+              : previousSafeMode
+                ? previousSafeReason
+                : null;
+      if (reason) {
+        updateStartupState(
+          Object.freeze({
+            safeMode: true,
+            reason,
+            failures: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.failures,
+            activations: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.activations,
+          }),
+        );
+        clearExtensionBootMarker(preferences);
+        void preferences.flush();
+        document.documentElement.dataset.extensionSafeMode = reason;
+        try {
+          // Metadata only: Settings → Extensions must still list packages so the
+          // user can disable the one that broke the previous launch. No entry is
+          // evaluated and no default built-in is enabled.
+          if (isTauri()) {
+            await loadPortableExtensions(false, [], false);
+          } else {
+            await loadBundledExtensions(false);
+            await loadWebExtensions(false, []);
+          }
+        } catch (error) {
+          console.error(
+            "Unable to register Extension metadata while all Extensions are disabled",
+            error,
+          );
+        }
+        console.warn(
+          "[redux.extensions] all Extensions disabled: metadata only; no Extension code was evaluated",
+        );
+        return;
+      }
+
       updateStartupState(
         Object.freeze({
-          safeMode: true,
-          reason,
+          safeMode: false,
+          reason: null,
           failures: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.failures,
           activations: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.activations,
         }),
       );
-      clearExtensionBootMarker(preferences);
-      document.documentElement.dataset.extensionSafeMode = reason;
+      writeExtensionBootMarker("startup", preferences);
       try {
-        // Metadata only: Settings → Extensions must still list packages so the
-        // user can disable the one that broke the previous launch. No entry is
-        // evaluated and no default built-in is enabled.
         if (isTauri()) {
-          await loadPortableExtensions(false, [], false);
+          await loadPortableExtensions();
         } else {
-          await loadBundledExtensions(false);
-          await loadWebExtensions(false, []);
+          await loadBundledExtensions();
+          await loadWebExtensions();
+        }
+        for (const result of await extensionRuntime.restorePersisted()) {
+          recordStartupResult(result);
         }
       } catch (error) {
-        console.error(
-          "Unable to register Extension metadata while all Extensions are disabled",
-          error,
-        );
+        console.error("Unable to load packaged Extensions", error);
       }
-      console.warn(
-        "[redux.extensions] all Extensions disabled: metadata only; no Extension code was evaluated",
-      );
-      return;
+    } finally {
+      publishStartupDiagnostics();
+      clearExtensionBootMarker(preferences);
+      void preferences.flush();
+      startupComplete = true;
     }
-
-    updateStartupState(
-      Object.freeze({
-        safeMode: false,
-        reason: null,
-        failures: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.failures,
-        activations: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.activations,
-      }),
-    );
-    writeExtensionBootMarker("startup", preferences);
-    try {
-      if (isTauri()) {
-        await loadPortableExtensions();
-      } else {
-        await loadBundledExtensions();
-        await loadWebExtensions();
-      }
-      for (const result of await extensionRuntime.restorePersisted()) {
-        recordStartupResult(result);
-      }
-    } catch (error) {
-      console.error("Unable to load packaged Extensions", error);
-    }
-  } finally {
-    publishStartupDiagnostics();
-    startupPassActive = false;
-    startupComplete = true;
-    clearExtensionBootMarker(preferences);
-  }
+  });
 }
 
 /**
@@ -1275,50 +1296,47 @@ export async function loadPackagedExtensions(): Promise<void> {
  * Clears the safe-mode state and boot marker, re-enables verified built-ins, and
  * restores persisted user-managed packages without requiring an application restart.
  */
-export async function exitExtensionSafeMode(): Promise<void> {
-  if (!startupState.safeMode || startupPassActive) {
-    return;
+export function exitExtensionSafeMode(): Promise<void> {
+  if (startupPass.current() || startupPass.isActive()) {
+    return startupPass.current() ?? Promise.resolve();
   }
-  clearExtensionBootMarker(preferences);
-  delete document.documentElement.dataset.extensionSafeMode;
-  updateStartupState(
-    Object.freeze({
-      safeMode: false,
-      reason: null,
-      failures: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.failures,
-      activations: EMPTY_EXTENSION_STARTUP_DIAGNOSTICS.activations,
-    }),
-  );
-  startupPassActive = true;
-  resetStartupDiagnostics();
-  writeExtensionBootMarker("startup", preferences);
-  try {
-    if (isTauri()) {
-      await loadPortableExtensions(true, [], true);
-    } else {
-      await loadBundledExtensions(true);
-      await loadWebExtensions(true, []);
-    }
-    for (const snapshot of extensionRuntime.list()) {
-      if (snapshot.verifiedBuiltin && snapshot.status !== "enabled") {
-        await enableDefaultBuiltin(snapshot.manifest);
+  if (!startupState.safeMode) {
+    return Promise.resolve();
+  }
+  return startupPass.run(async () => {
+    try {
+      clearExtensionBootMarker(preferences);
+      void preferences.flush();
+      delete document.documentElement.dataset.extensionSafeMode;
+      resetStartupDiagnostics();
+      writeExtensionBootMarker("startup", preferences);
+      if (isTauri()) {
+        await loadPortableExtensions(true, [], true);
+      } else {
+        await loadBundledExtensions(true);
+        await loadWebExtensions(true, []);
       }
+      for (const snapshot of extensionRuntime.list()) {
+        if (snapshot.verifiedBuiltin && snapshot.status !== "enabled") {
+          await enableDefaultBuiltin(snapshot.manifest);
+        }
+      }
+      for (const result of await extensionRuntime.restorePersisted()) {
+        recordStartupResult(result);
+      }
+    } catch (error) {
+      console.error("Unable to exit Extension safe mode", error);
+    } finally {
+      publishStartupDiagnostics();
+      clearExtensionBootMarker(preferences);
+      void preferences.flush();
+      startupComplete = true;
     }
-    for (const result of await extensionRuntime.restorePersisted()) {
-      recordStartupResult(result);
-    }
-  } catch (error) {
-    console.error("Unable to exit Extension safe mode", error);
-  } finally {
-    publishStartupDiagnostics();
-    startupPassActive = false;
-    startupComplete = true;
-    clearExtensionBootMarker(preferences);
-  }
+  });
 }
 
 const packagedRefreshQueue = createRefreshQueue(async (batchForceIds) => {
-  if (startupState.safeMode || startupPassActive || !startupComplete) {
+  if (startupState.safeMode || startupPass.isActive() || !startupComplete) {
     return;
   }
   try {
@@ -1344,7 +1362,7 @@ const packagedRefreshQueue = createRefreshQueue(async (batchForceIds) => {
         }
       }
     }
-    await loadPortableExtensions(true, batchForceIds);
+    await loadPortableExtensions(true, batchForceIds, true, packages);
     await extensionRuntime.restorePersisted();
   } catch (error) {
     console.error("Unable to refresh packaged Extensions", error);
@@ -1362,7 +1380,7 @@ const packagedRefreshQueue = createRefreshQueue(async (batchForceIds) => {
  * callers resolve only once the pass carrying their forced reloads completes.
  */
 export function refreshPackagedExtensions(forceIds: readonly string[] = []): Promise<void> {
-  if (startupState.safeMode || startupPassActive || !startupComplete) {
+  if (startupState.safeMode || startupPass.isActive() || !startupComplete) {
     return Promise.resolve();
   }
   return packagedRefreshQueue.schedule(forceIds);

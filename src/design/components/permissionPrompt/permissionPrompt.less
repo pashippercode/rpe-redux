@@ -1,0 +1,128 @@
+// Floating permission prompt chrome shared by host-specific permission adapters.
+
+.redux-permission-prompt-live {
+  position: absolute;
+  z-index: var(--z-titlebar-popup);
+  top: var(--space-2);
+  left: 50%;
+  width: 420px;
+  max-width: calc(100vw - 2 * var(--space-4));
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.redux-permission-prompt {
+  display: grid;
+  grid-template-rows: auto minmax(0, auto) auto;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--edge-emphasis);
+  border-radius: var(--radius-panel);
+  background: var(--popover-surface);
+  box-shadow: var(--popover-shadow);
+  color: var(--foreground);
+  pointer-events: auto;
+  animation: redux-permission-prompt-in var(--design-dur-enter) var(--design-ease-enter) both;
+}
+
+.redux-permission-prompt:not(.has-action) {
+  grid-template-rows: auto minmax(0, auto);
+}
+
+.redux-permission-prompt.is-closing {
+  pointer-events: none;
+  animation: redux-permission-prompt-out var(--design-dur-exit) var(--design-ease-exit) both;
+}
+
+.redux-permission-prompt-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-row: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.redux-permission-prompt-icon {
+  --icon-color: var(--accent);
+}
+
+.redux-permission-prompt-close {
+  justify-self: end;
+  color: var(--foreground-muted);
+}
+
+.redux-permission-prompt-close:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.redux-permission-prompt-copy {
+  display: grid;
+  grid-row: 2;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.redux-permission-prompt-title {
+  overflow-wrap: anywhere;
+  font-size: var(--type-label);
+  font-weight: 600;
+  line-height: var(--line-label);
+}
+
+.redux-permission-prompt-description {
+  margin: 0;
+  color: var(--foreground-muted);
+  font-size: var(--type-caption);
+  line-height: var(--line-body);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.redux-permission-prompt-action {
+  grid-row: 3;
+  justify-self: end;
+  min-height: var(--control-height-compact);
+  padding-inline: var(--space-3);
+}
+
+@keyframes redux-permission-prompt-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-100% - var(--space-4)));
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes redux-permission-prompt-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  to {
+    opacity: 0;
+    transform: translateY(calc(-100% - var(--space-4)));
+  }
+}
+
+@media (max-width: 520px) {
+  .redux-permission-prompt-live {
+    right: var(--space-2);
+    left: var(--space-2);
+    width: auto;
+    max-width: none;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .redux-permission-prompt {
+    animation-duration: 1ms;
+  }
+}

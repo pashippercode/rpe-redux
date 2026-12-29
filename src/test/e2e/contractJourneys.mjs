@@ -571,28 +571,25 @@ export async function replacePolicy(runner) {
   );
   runner.assert(discarded.ok === true, "discard replacement was not accepted");
   const state = (await runner.callApi("window.redux.document.state()")).value;
-  const actualPath = String(state.path ?? "")
-    .replaceAll("\\", "/")
-    .toLowerCase();
-  const expectedPath = paths.json.replaceAll("\\", "/").toLowerCase();
   runner.assert(
-    actualPath.endsWith(expectedPath),
-    `discard replacement opened the wrong path: ${JSON.stringify({ expected: paths.json, state })}`,
+    state.status === "open" && state.name === "Smoke Fixture" && state.fingerprint !== before,
+    `discard replacement did not open the fixture: ${JSON.stringify(state)}`,
   );
   runner.assert(state.dirty === false, "discard replacement retained dirty state");
   await closeDocument(runner);
 }
 
 export async function apiContract(runner) {
-  const shape = await runner.evaluate(`(() => {
+  const shape = await runner.evaluate(`(async () => {
     const redux = window.redux;
+    const documentStateResult = await redux?.document?.state?.();
     return {
       frozen: Object.isFrozen(redux),
       version: redux?.version,
       hasSetShortcut: Object.hasOwn(redux?.values ?? {}, 'set'),
       hasDefine: typeof redux?.values?.define === 'function',
       hasGetHandle: typeof redux?.values?.getHandle === 'function',
-      documentState: redux?.document?.state?.(),
+      documentState: documentStateResult?.value ?? documentStateResult,
     };
   })()`);
   runner.assert(shape.frozen, "public redux facade is not frozen");
@@ -633,50 +630,65 @@ export async function apiContract(runner) {
 
   await extensionSandboxBridge(runner);
 
-  // Extension activation is asynchronous: wait for the verified built-in
-  // package (declarative data-only) and, when any code package is installed,
-  // its sandbox iframe before reading the runtime snapshot.
+  // Extension activation is asynchronous: wait for any shipped verified
+  // built-ins and, when any code package is installed, its sandbox iframe
+  // before reading the runtime snapshot.
   await runner.waitFor(
-    "built-in and code Extension activation",
+    "Extension runtime and code Extension activation",
     () =>
       runner.evaluate(`(() => {
         const list = window.redux.extensions.list();
-        const builtin = list.find((entry) => entry.manifest.id === 'builtin.official');
+        if (!Array.isArray(list)) {
+          return false;
+        }
+        const builtins = list.filter((entry) => entry.verifiedBuiltin === true);
         const code = list.filter((entry) => entry.content === 'code');
         const frame = document.querySelector('iframe[data-extension-sandbox]');
-        const builtinReady = builtin?.status === 'enabled' && builtin?.verifiedBuiltin === true;
+        const builtinsReady = builtins.every(
+          (entry) => entry.status === 'enabled' && entry.error === null,
+        );
         const codeReady =
           code.length === 0 ||
           (code.every((entry) => entry.status === 'enabled' || entry.status === 'loaded') &&
             frame !== null);
-        return Boolean(builtinReady && codeReady);
+        return Boolean(builtinsReady && codeReady);
       })()`),
     Date.now() + 8_000,
   );
 
   const sandbox = await runner.evaluate(`(() => {
+    const list = window.redux.extensions.list();
     const frames = [...document.querySelectorAll('iframe[data-extension-sandbox]')];
-    const code = window.redux.extensions
-      .list()
+    const code = list
       .filter((entry) => entry.content === 'code')
       .map((entry) => ({ id: entry.manifest.id, status: entry.status, error: entry.error }));
     return {
       risk: window.redux.extensions.riskNotice,
+      safeMode: document.documentElement.dataset.extensionSafeMode ?? null,
       frames: frames.map((frame) => ({
         sandbox: frame.getAttribute('sandbox'),
         src: frame.getAttribute('src'),
       })),
-      builtin: window.redux.extensions
-        .list()
-        .find((entry) => entry.manifest.id === 'builtin.official'),
+      builtins: list
+        .filter((entry) => entry.verifiedBuiltin === true)
+        .map((entry) => ({ id: entry.manifest.id, status: entry.status, error: entry.error })),
+      failed: list
+        .filter((entry) => entry.status === 'failed' || entry.error !== null)
+        .map((entry) => ({ id: entry.manifest.id, status: entry.status, error: entry.error })),
       code,
     };
   })()`);
   runner.assert(
-    sandbox.builtin?.status === "enabled" &&
-      sandbox.builtin?.verifiedBuiltin === true &&
-      sandbox.builtin?.error === null,
-    `builtin.official did not activate cleanly in the packaged app: ${JSON.stringify(sandbox.builtin)}`,
+    sandbox.safeMode === null,
+    `Extensions unexpectedly entered safe mode in the packaged app: ${JSON.stringify(sandbox.safeMode)}`,
+  );
+  runner.assert(
+    sandbox.failed.length === 0,
+    `Extensions failed during startup in the packaged app: ${JSON.stringify(sandbox.failed)}`,
+  );
+  runner.assert(
+    sandbox.builtins.every((entry) => entry.status === "enabled" && entry.error === null),
+    `verified built-in Extensions did not activate cleanly in the packaged app: ${JSON.stringify(sandbox.builtins)}`,
   );
   runner.assert(
     typeof sandbox.risk === "string" && sandbox.risk.trim().length > 0,

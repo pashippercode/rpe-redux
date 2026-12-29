@@ -267,8 +267,13 @@ export class ShaderPipeline {
   /** True when the most recent render composited `globalOverlayCanvas` into a global pass. */
   lastGlobalOverlayComposited = false;
 
-  /** Releases every GL object this pipeline created. */
-  dispose(): void {
+  /**
+   * Releases every GL object this pipeline created.
+   *
+   * `releaseContext` is forwarded when this pipeline owns a discarded offscreen
+   * canvas and should return its WebGL context slot to the host.
+   */
+  dispose(options?: { readonly releaseContext?: boolean }): void {
     this.cacheEpoch += 1;
     this.wantedSources.clear();
     this.pendingSources.clear();
@@ -276,7 +281,7 @@ export class ShaderPipeline {
     this.precompileChain = Promise.resolve();
     this.releaseGpuResources();
     this.programs.clear();
-    this.backend?.dispose();
+    this.backend?.dispose(options);
     this.backend = null;
     this.gl = null;
     this.canvas = null;
@@ -289,6 +294,9 @@ export class ShaderPipeline {
     this.textureWidth = 0;
     this.textureHeight = 0;
     this.lastGlobalOverlayComposited = false;
+    this.lastError = null;
+    this.webgl2 = false;
+    this.disabled = false;
     this.sourceTexture =
       this.overlayTexture =
       this.maskTexture =
@@ -341,7 +349,7 @@ export class ShaderPipeline {
     this.failedSources.clear();
     this.precompileChain = Promise.resolve();
     const gl = this.gl;
-    if (gl) {
+    if (gl && !gl.isContextLost?.()) {
       for (const result of this.programs.values()) {
         gl.deleteProgram(result.program);
       }
@@ -463,7 +471,7 @@ export class ShaderPipeline {
   /** Release GPU objects without discarding the caller's chart-side settings. */
   private releaseGpuResources(): void {
     const gl = this.gl;
-    if (gl) {
+    if (gl && !gl.isContextLost?.()) {
       for (const result of this.programs.values()) {
         gl.deleteProgram(result.program);
       }
@@ -520,16 +528,24 @@ export class ShaderPipeline {
     this.gl = null;
     this.cacheEpoch += 1;
     this.pendingSources.clear();
+    this.failedSources.clear();
     this.precompileChain = Promise.resolve();
     this.invalidate();
   };
 
   /** Recreate targets after the backend reports that the context is usable again. */
   private readonly handleContextRestored = (): void => {
-    if (!this.backend || this.disabled) {
+    if (!this.backend?.isUsable() || this.disabled) {
       return;
     }
     this.gl = this.backend.gl;
+    this.webgl2 = Boolean(
+      this.gl && typeof (this.gl as WebGL2RenderingContext).drawArraysInstanced === "function",
+    );
+    this.cacheEpoch += 1;
+    this.pendingSources.clear();
+    this.failedSources.clear();
+    this.precompileChain = Promise.resolve();
     this.initializeGpuResources();
     this.invalidate();
   };
@@ -587,9 +603,10 @@ export class ShaderPipeline {
    * when the driver exposes it, and otherwise links during an idle slice.
    */
   precompile(sources: readonly ShaderProgramSource[]): Promise<void> {
-    if (!this.gl) {
+    if (!this.gl || this.gl.isContextLost?.()) {
       return Promise.resolve();
     }
+    const epoch = this.cacheEpoch;
     this.wantedSources = new Set(sources.map((entry) => entry.source));
     const jobs: ShaderProgramSource[] = [];
     for (const entry of sources) {
@@ -610,14 +627,19 @@ export class ShaderPipeline {
     this.precompileChain = this.precompileChain
       .then(async () => {
         for (const job of jobs) {
+          if (epoch !== this.cacheEpoch) {
+            return;
+          }
           if (!this.wantedSources.has(job.source)) {
             this.pendingSources.delete(job.source);
             continue;
           }
           try {
-            await this.compileAsync(job.name, job.source);
+            await this.compileAsync(job.name, job.source, epoch);
           } finally {
-            this.pendingSources.delete(job.source);
+            if (epoch === this.cacheEpoch) {
+              this.pendingSources.delete(job.source);
+            }
           }
         }
       })
@@ -643,9 +665,13 @@ export class ShaderPipeline {
     try {
       program = linkProgram(gl, this.vertexSource(), fragmentSource(source, this.webgl2));
     } catch (error) {
-      this.lastError = errorMessage(error);
-      this.failedSources.add(key);
-      recordShaderCompile("preview", false);
+      // Context loss is a transient invalidation, not a source compile failure.
+      // Keeping it out of failedSources lets the restored context retry it.
+      if (this.gl === gl && !gl.isContextLost?.()) {
+        this.lastError = errorMessage(error);
+        this.failedSources.add(key);
+        recordShaderCompile("preview", false);
+      }
       return null;
     }
     return this.record(source, program);
@@ -702,59 +728,92 @@ export class ShaderPipeline {
   }
 
   /** Compile and link one program outside the frame, honouring parallel compile. */
-  private async compileAsync(name: string, source: string): Promise<ShaderProgram | null> {
+  private async compileAsync(
+    name: string,
+    source: string,
+    expectedEpoch = this.cacheEpoch,
+  ): Promise<ShaderProgram | null> {
+    if (expectedEpoch !== this.cacheEpoch) {
+      return null;
+    }
     if (this.programs.has(source)) {
       return this.programs.get(source) ?? null;
     }
-    const epoch = this.cacheEpoch;
+    const epoch = expectedEpoch;
     await nextIdleSlice();
-    if (epoch !== this.cacheEpoch || !this.gl || !this.wantedSources.has(source)) {
+    const gl = this.gl;
+    if (
+      epoch !== this.cacheEpoch ||
+      !gl ||
+      gl.isContextLost?.() ||
+      !this.wantedSources.has(source)
+    ) {
       return null;
     }
-    const program = await this.linkAsync(source, epoch);
+    const program = await this.linkAsync(source, epoch, gl);
     if (!program) {
-      if (epoch === this.cacheEpoch && this.wantedSources.has(source)) {
+      if (
+        epoch === this.cacheEpoch &&
+        this.gl === gl &&
+        !gl.isContextLost?.() &&
+        this.wantedSources.has(source)
+      ) {
         recordShaderCompile("preview", false);
-      }
-      if (epoch === this.cacheEpoch && this.wantedSources.has(source)) {
         this.failedSources.add(source);
       }
       return null;
     }
-    if (epoch !== this.cacheEpoch || !this.wantedSources.has(source)) {
-      this.gl?.deleteProgram(program);
+    if (
+      epoch !== this.cacheEpoch ||
+      this.gl !== gl ||
+      gl.isContextLost?.() ||
+      !this.wantedSources.has(source)
+    ) {
+      if (this.gl === gl && !gl.isContextLost?.()) {
+        gl.deleteProgram(program);
+      }
       return null;
     }
     try {
       return this.record(source, program);
     } catch (error) {
-      this.lastError = errorMessage(error);
-      this.failedSources.add(source);
-      this.gl?.deleteProgram(program);
+      if (epoch === this.cacheEpoch && this.gl === gl && !gl.isContextLost?.()) {
+        this.lastError = errorMessage(error);
+        this.failedSources.add(source);
+        gl.deleteProgram(program);
+      }
       return null;
     }
   }
 
   /** Link one program; with the parallel extension, wait without blocking. */
-  private async linkAsync(source: string, epoch: number): Promise<WebGLProgram | null> {
-    const gl = this.gl;
-    if (!gl) {
+  private async linkAsync(
+    source: string,
+    epoch: number,
+    expectedGl: GlContext | null = this.gl,
+  ): Promise<WebGLProgram | null> {
+    const gl = expectedGl;
+    if (!gl || this.gl !== gl || gl.isContextLost?.()) {
       return null;
     }
     const vertex = gl.createShader(gl.VERTEX_SHADER);
     const fragment = gl.createShader(gl.FRAGMENT_SHADER);
     const program = gl.createProgram();
     if (!vertex || !fragment || !program) {
-      if (vertex) {
-        gl.deleteShader(vertex);
+      if (!gl.isContextLost?.()) {
+        if (vertex) {
+          gl.deleteShader(vertex);
+        }
+        if (fragment) {
+          gl.deleteShader(fragment);
+        }
+        if (program) {
+          gl.deleteProgram(program);
+        }
+        if (epoch === this.cacheEpoch && this.gl === gl) {
+          this.lastError = "Cannot create shader program";
+        }
       }
-      if (fragment) {
-        gl.deleteShader(fragment);
-      }
-      if (program) {
-        gl.deleteProgram(program);
-      }
-      this.lastError = "Cannot create shader program";
       return null;
     }
     try {
@@ -770,13 +829,37 @@ export class ShaderPipeline {
       ) as ParallelShaderCompile | null;
       if (parallel) {
         const status = parallel.COMPLETION_STATUS_KHR;
-        while (!gl.getProgramParameter(program, status)) {
-          if (epoch !== this.cacheEpoch || !this.wantedSources.has(source)) {
-            gl.deleteProgram(program);
+        while (!gl.isContextLost?.() && !gl.getProgramParameter(program, status)) {
+          if (epoch !== this.cacheEpoch || this.gl !== gl || !this.wantedSources.has(source)) {
+            if (!gl.isContextLost?.()) {
+              gl.deleteProgram(program);
+            }
             return null;
           }
           await nextTurn();
+          if (
+            epoch !== this.cacheEpoch ||
+            this.gl !== gl ||
+            gl.isContextLost?.() ||
+            !this.wantedSources.has(source)
+          ) {
+            if (!gl.isContextLost?.()) {
+              gl.deleteProgram(program);
+            }
+            return null;
+          }
         }
+      }
+      if (
+        epoch !== this.cacheEpoch ||
+        this.gl !== gl ||
+        gl.isContextLost?.() ||
+        !this.wantedSources.has(source)
+      ) {
+        if (!gl.isContextLost?.()) {
+          gl.deleteProgram(program);
+        }
+        return null;
       }
       const vertexLog = gl.getShaderParameter(vertex, gl.COMPILE_STATUS)
         ? null
@@ -792,12 +875,18 @@ export class ShaderPipeline {
       }
       return program;
     } catch (error) {
-      this.lastError = errorMessage(error);
-      gl.deleteProgram(program);
+      if (epoch === this.cacheEpoch && this.gl === gl && !gl.isContextLost?.()) {
+        this.lastError = errorMessage(error);
+      }
+      if (!gl.isContextLost?.()) {
+        gl.deleteProgram(program);
+      }
       return null;
     } finally {
-      gl.deleteShader(vertex);
-      gl.deleteShader(fragment);
+      if (!gl.isContextLost?.()) {
+        gl.deleteShader(vertex);
+        gl.deleteShader(fragment);
+      }
     }
   }
 
@@ -1416,7 +1505,6 @@ export class ShaderPipeline {
     }
     usable.length = 0;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    targetCanvas.style.visibility = "visible";
     renderProfileMark("preview.shader.render.end");
     return true;
   }

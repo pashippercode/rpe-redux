@@ -3,6 +3,13 @@
  * keeping navigator access out of host-independent chart and edit modules.
  */
 import type { SystemClipboard } from "../../core/edit/clipboard/clipboardFormat.ts";
+import { isDesktop } from "../../core/platform/environment.ts";
+import {
+  canReadClipboardSilently,
+  isClipboardReadAllowed,
+  readClipboardText,
+  writeClipboardText,
+} from "./clipboardPermission.ts";
 
 /** Returns the system clipboard when the host exposes the async Clipboard API. */
 export function systemClipboard(): SystemClipboard | null {
@@ -10,7 +17,9 @@ export function systemClipboard(): SystemClipboard | null {
     return null;
   }
   return {
-    readText: () => navigator.clipboard.readText(),
-    writeText: (text) => navigator.clipboard.writeText(text),
+    canReadSilently: () => (isDesktop() ? Promise.resolve(true) : canReadClipboardSilently()),
+    isReadAllowed: () => isDesktop() || isClipboardReadAllowed(),
+    readText: readClipboardText,
+    writeText: writeClipboardText,
   };
 }

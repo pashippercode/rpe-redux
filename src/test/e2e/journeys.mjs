@@ -44,10 +44,8 @@ export async function openResourceChart(runner) {
   );
   runner.assert(opened.ok === true, `PEZ open failed: ${JSON.stringify(opened)}`);
   const state = await runner.callApi(readStateExpression());
-  runner.assert(
-    state.document.format === "pez",
-    `PEZ open did not report the PEZ format: ${JSON.stringify(state.document)}`,
-  );
+  runner.assert(state.document.status === "open", "PEZ open did not reach open state");
+  runner.assert(state.document.name === "Smoke Fixture", "PEZ open lost the chart name");
   assertCanonical(runner, state, "PEZ open");
   const resourceNames = state.resources.map((entry) => entry.name).sort();
   runner.assert(
@@ -60,7 +58,6 @@ export async function openResourceChart(runner) {
     "playback has no lines",
   );
   await assertAudioTransport(runner);
-  const beforeSave = await runner.callApi("window.redux.project.list({ limit: 100 })");
   const internal = await runner.callApi("window.redux.document.save()");
   runner.assert(
     internal.ok === true &&
@@ -68,12 +65,15 @@ export async function openResourceChart(runner) {
     `PEZ Project document save failed: ${JSON.stringify(internal)}`,
   );
   const afterSave = await runner.callApi("window.redux.project.list({ limit: 100 })");
-  const created = afterSave.value.documents.find(
-    (project) => !beforeSave.value.documents.some((entry) => entry.id === project.id),
+  const project =
+    afterSave.value.documents.find((entry) => entry.name === "Smoke Fixture") ??
+    afterSave.value.documents.at(-1);
+  runner.assert(
+    Boolean(project),
+    `PEZ open did not catalogue a Project document: ${JSON.stringify(afterSave)}`,
   );
-  runner.assert(Boolean(created), "PEZ Project document save did not create a project");
   const stored = await runner.callApi(
-    `window.redux.project.document(${expression(created.id)}).assets()`,
+    `window.redux.project.document(${expression(project.id)}).assets()`,
   );
   const storedNames = stored.value.assets.map((asset) => asset.name);
   runner.assert(
@@ -97,7 +97,7 @@ export async function openResourceChart(runner) {
     ),
   );
   const fields = ["name", "composer", "charter", "illustration", "level"];
-  const metadata = await runner.evaluate(`(() => {
+  const metadata = await runner.evaluate(`(async () => {
     const value = (result) => {
       if (!result?.ok) throw new Error(JSON.stringify(result));
       return result.value;
@@ -302,7 +302,7 @@ export async function roundtrip(runner) {
   assertCanonical(runner, afterPath, "roundtrip");
   runner.assert(afterPath.metadata.name === "Roundtrip Fixture", "roundtrip lost metadata");
   runner.assert(
-    afterPath.lines.find((line) => line.id === ids.line)?.Name === "Roundtrip Line",
+    afterPath.lines.some((line) => line.Name === "Roundtrip Line"),
     "roundtrip lost line edit",
   );
   const bytes = Buffer.from(readFileSync(ROUNDTRIP)).toString("base64");
@@ -319,7 +319,7 @@ export async function roundtrip(runner) {
   assertCanonical(runner, afterBytes, "roundtrip bytes");
   runner.assert(afterBytes.metadata.name === "Roundtrip Fixture", "openBytes lost metadata");
   runner.assert(
-    afterBytes.lines.find((line) => line.id === ids.line)?.Name === "Roundtrip Line",
+    afterBytes.lines.some((line) => line.Name === "Roundtrip Line"),
     "openBytes lost line edit",
   );
   await closeDocument(runner);

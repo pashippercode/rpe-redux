@@ -21,6 +21,7 @@ import { t } from "../../../../../../i18n/index.ts";
 import { hasOpenModal } from "../../../../../../design/components/modal/Modal.tsx";
 import { values } from "../../../../../../core/state/values.ts";
 import { systemClipboard } from "../../../../../platform/systemClipboard.ts";
+import { notifyClipboardAction } from "../../../../../platform/clipboardPermission.ts";
 import type { PreviewRuntime } from "./PreviewProvider.tsx";
 import type { EditorSessionRuntime } from "./SessionProvider.tsx";
 import type { EditorTempoSource } from "../session/tempoSource.ts";
@@ -343,6 +344,7 @@ export function createTimelineRuntime(options: {
       timeline.gestures.clipboardMode = mode;
     },
     systemClipboard: systemClipboard(),
+    onSystemClipboardAction: notifyClipboardAction,
     notify: options.notify,
     copiedMessage: (count) => t("editor.app.status.copiedObjects", { count }),
     clipboardReadFailed: (message) => t("editor.app.notice.clipboardReadFailed", { message }),

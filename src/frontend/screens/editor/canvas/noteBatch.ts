@@ -962,12 +962,17 @@ export class NoteBatch {
     return true;
   }
 
-  /** Release every GL object and cached texture owned by the batch. */
-  dispose(): void {
+  /**
+   * Release every GL object and cached texture owned by the batch.
+   *
+   * `releaseContext` returns a dedicated offscreen WebGL slot when this batch
+   * owns the canvas being discarded.
+   */
+  dispose(options?: { readonly releaseContext?: boolean }): void {
     this.removeSharedLifecycle?.();
     if (!this.gl) {
       if (!this.removeSharedLifecycle) {
-        this.backend?.dispose();
+        this.backend?.dispose(options);
       }
       return;
     }
@@ -1008,7 +1013,7 @@ export class NoteBatch {
     this.descriptorSkin = null;
     this.active = false;
     if (!this.removeSharedLifecycle) {
-      this.backend?.dispose();
+      this.backend?.dispose(options);
     }
     this.reportState();
   }

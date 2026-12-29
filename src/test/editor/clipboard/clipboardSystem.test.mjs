@@ -167,3 +167,136 @@ test("external clipboard changes replace the session and toast only after startu
   assert.deepEqual(messages, ["received"]);
   assert.equal(target.clipboard[0].positionX, 0.75);
 });
+
+test("empty copies do not arm the system clipboard permission prompt", () => {
+  const actions = [];
+  const selection = createSelectionClipboard({
+    session: () => new EditorSession(createChart()),
+    targetLine: () => 0,
+    targetBeat: () => 0,
+    clipboardMode: () => ({}),
+    setClipboardMode: () => {},
+    systemClipboard: null,
+    onSystemClipboardAction: (action) => actions.push(action),
+    notify: () => {},
+    copiedMessage: () => "copied",
+    clipboardReadFailed: (message) => `read:${message}`,
+    clipboardWriteFailed: (message) => `write:${message}`,
+    clipboardReceived: () => "received",
+    invalidate: () => {},
+  });
+
+  selection.copy();
+  assert.deepEqual(actions, []);
+});
+
+test("permission-gated paste keeps the in-session clipboard available", () => {
+  const source = selectedSession();
+  copyObjects(source);
+  const target = new EditorSession(createChart());
+  attachClipboardSnapshot(target, clipboardSnapshot(source));
+  const actions = [];
+  const selection = createSelectionClipboard({
+    session: () => target,
+    targetLine: () => 0,
+    targetBeat: () => 0,
+    clipboardMode: () => ({}),
+    setClipboardMode: () => {},
+    systemClipboard: {
+      isReadAllowed: () => false,
+      readText: async () => "",
+      writeText: async () => {},
+    },
+    onSystemClipboardAction: (action) => actions.push(action),
+    notify: () => {},
+    copiedMessage: () => "copied",
+    clipboardReadFailed: (message) => `read:${message}`,
+    clipboardWriteFailed: (message) => `write:${message}`,
+    clipboardReceived: () => "received",
+    invalidate: () => {},
+  });
+
+  selection.paste();
+  assert.deepEqual(actions, ["paste"]);
+  assert.equal(target.chart.judgeLineList[0].notes.length, 1);
+});
+
+test("startSystemSync skips polling when silent clipboard reads are not granted", async () => {
+  let readCalls = 0;
+  const fakeClipboard = {
+    canReadSilently: async () => false,
+    readText: async () => {
+      readCalls += 1;
+      return "";
+    },
+    writeText: async () => {},
+  };
+  const selection = createSelectionClipboard({
+    session: () => new EditorSession(createChart()),
+    targetLine: () => 0,
+    targetBeat: () => 0,
+    clipboardMode: () => ({}),
+    setClipboardMode: () => {},
+    systemClipboard: fakeClipboard,
+    notify: () => {},
+    copiedMessage: () => "copied",
+    clipboardReadFailed: (message) => `read:${message}`,
+    clipboardWriteFailed: (message) => `write:${message}`,
+    clipboardReceived: () => "received",
+    invalidate: () => {},
+  });
+
+  const stop = selection.startSystemSync();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(readCalls, 0);
+  stop();
+});
+
+test("background clipboard sync stops after a permission denial error", async () => {
+  let readCalls = 0;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  let cleared = 0;
+  globalThis.setInterval = () => 123;
+  globalThis.clearInterval = (id) => {
+    if (id === 123) {
+      cleared += 1;
+    }
+  };
+  try {
+    const fakeClipboard = {
+      canReadSilently: async () => true,
+      readText: async () => {
+        readCalls += 1;
+        const err = new Error("Clipboard permission denied");
+        err.name = "NotAllowedError";
+        throw err;
+      },
+      writeText: async () => {},
+    };
+    const selection = createSelectionClipboard({
+      session: () => new EditorSession(createChart()),
+      targetLine: () => 0,
+      targetBeat: () => 0,
+      clipboardMode: () => ({}),
+      setClipboardMode: () => {},
+      systemClipboard: fakeClipboard,
+      notify: () => {},
+      copiedMessage: () => "copied",
+      clipboardReadFailed: (message) => `read:${message}`,
+      clipboardWriteFailed: (message) => `write:${message}`,
+      clipboardReceived: () => "received",
+      invalidate: () => {},
+    });
+
+    const stop = selection.startSystemSync();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(readCalls, 1);
+    assert.equal(cleared, 1);
+    stop();
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+  }
+});

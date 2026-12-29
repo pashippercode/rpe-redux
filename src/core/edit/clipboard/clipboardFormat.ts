@@ -9,6 +9,13 @@ import type { JudgeLineEvent, JudgeLineNote, LineEventValue } from "../../global
 
 /** The host capability used to bridge selection JSON to the system clipboard. */
 export interface SystemClipboard {
+  /**
+   * Returns true only when silent background reads are already permitted
+   * without triggering a host permission prompt.
+   */
+  canReadSilently?(): Promise<boolean>;
+  /** Returns whether a read may run now without opening a permission prompt. */
+  isReadAllowed?(): boolean;
   readText(): Promise<string>;
   writeText(text: string): Promise<void>;
 }
