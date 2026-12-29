@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -245,5 +246,80 @@ func TestRestoreFromUpgradedLegacyDatabases(t *testing.T) {
 				t.Fatalf("restored asset staging fields = (%q, %q), want empty", stagedAt, stagedBy)
 			}
 		})
+	}
+}
+
+func TestRestoreWithoutDatabaseIDKeepsLiveDatabaseIdentity(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "redux.db")
+	seedLegacyDatabaseForRestore(t, dbPath, false)
+
+	live, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open upgraded legacy store: %v", err)
+	}
+	defer live.Close()
+
+	service, err := Open(dbPath, filepath.Join(dir, "project-history"), "test", "go")
+	if err != nil {
+		t.Fatalf("open backup service: %v", err)
+	}
+	defer service.Close()
+
+	first, err := service.Snapshot(ctx, "manual")
+	if err != nil {
+		t.Fatalf("snapshot upgraded legacy db: %v", err)
+	}
+	target, err := service.readCommit(first.ID)
+	if err != nil {
+		t.Fatalf("read snapshot commit: %v", err)
+	}
+	raw, err := json.Marshal(target.commit)
+	if err != nil {
+		t.Fatalf("marshal snapshot commit: %v", err)
+	}
+	var legacyFields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &legacyFields); err != nil {
+		t.Fatalf("decode snapshot commit: %v", err)
+	}
+	delete(legacyFields, "databaseId")
+	legacyRaw, err := json.Marshal(legacyFields)
+	if err != nil {
+		t.Fatalf("marshal legacy commit: %v", err)
+	}
+	legacyRef, err := service.objects.write(kindCommit, legacyRaw)
+	if err != nil {
+		t.Fatalf("write legacy commit: %v", err)
+	}
+	storedLegacy, err := service.objects.read(kindCommit, legacyRef)
+	if err != nil {
+		t.Fatalf("read legacy commit: %v", err)
+	}
+	var legacyCommit Commit
+	if err := json.Unmarshal(storedLegacy, &legacyCommit); err != nil {
+		t.Fatalf("decode legacy commit: %v", err)
+	}
+	target.commitID = legacyRef.Hash
+	target.commit = &legacyCommit
+	service.mu.Lock()
+	err = service.restoreCommitLocked(ctx, target)
+	service.mu.Unlock()
+	if err != nil {
+		t.Fatalf("restore snapshot without database id: %v", err)
+	}
+
+	verifyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open restored db for meta check: %v", err)
+	}
+	defer verifyDB.Close()
+	var databaseID string
+	if err := verifyDB.QueryRow(
+		`SELECT value FROM project_meta WHERE key = 'database_id'`).Scan(&databaseID); err != nil {
+		t.Fatalf("read restored database_id: %v", err)
+	}
+	if databaseID != "legacy-db-id-restore" {
+		t.Fatalf("restored database_id = %q, want legacy-db-id-restore", databaseID)
 	}
 }

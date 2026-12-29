@@ -115,7 +115,15 @@ export class AssetAssembler {
   private readonly received = new Set<number>();
   private acceptedBytes = 0;
 
-  /** Allocate the final buffer; rejects sizes or chunk counts above the transfer caps. */
+  /**
+   * Allocate the final buffer; rejects sizes or chunk counts above the transfer caps.
+   *
+   * @param size Expected asset size in bytes.
+   * @param chunkSize Chunk width in bytes; defaults to `ASSET_CHUNK_BYTES`.
+   * @param maxBytes Maximum accepted asset size in bytes; defaults to
+   * `MAX_ASSET_BYTES`. A `RangeError` is thrown when `size` exceeds this limit
+   * or the derived chunk count exceeds the protocol cap.
+   */
   constructor(size: number, chunkSize = ASSET_CHUNK_BYTES, maxBytes = MAX_ASSET_BYTES) {
     const clampedSize = safeSize(size);
     const clampedChunkSize = safeChunkSize(chunkSize);

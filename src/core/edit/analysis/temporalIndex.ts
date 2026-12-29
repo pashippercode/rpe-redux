@@ -292,7 +292,12 @@ function lineIndexes(index: TemporalChartIndex, request: HitTestAtRequest): read
     : [request.lineIndex];
 }
 
-/** Query the index without scanning unrelated notes or event tracks. */
+/**
+ * Query the index without scanning unrelated notes or event tracks.
+ *
+ * @param stats Optional mutable diagnostic counters. When supplied, this
+ * object is incremented in place and is not reset by the query.
+ */
 export function queryIndexedChartAtTime(
   index: TemporalChartIndex,
   request: HitTestAtRequest,
@@ -407,7 +412,12 @@ export interface TemporalWindowResult {
   readonly truncated: boolean;
 }
 
-/** Return bounded detached note/event rows overlapping one authored window. */
+/**
+ * Return bounded detached note/event rows overlapping one authored window.
+ *
+ * @param stats Optional mutable diagnostic counters. When supplied, this
+ * object is incremented in place and is not reset by the query.
+ */
 export function readIndexedWindow(
   index: TemporalChartIndex,
   collection: "notes" | "events",

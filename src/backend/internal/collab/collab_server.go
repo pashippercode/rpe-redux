@@ -408,7 +408,7 @@ func (s *Server) sendChartPayload(
 		s.send(socket, payload)
 		return
 	}
-	bytes, revision, ok := s.rooms.chartBytesSnapshot(room)
+	bytes, revision, fingerprint, ok := s.rooms.chartBytesSnapshot(room)
 	if !ok || len(bytes) == 0 {
 		s.send(socket, payload)
 		return
@@ -421,6 +421,10 @@ func (s *Server) sendChartPayload(
 	payload["chartTransfer"] = transferID
 	payload["chartSize"] = len(bytes)
 	payload["chartChunkCount"] = count
+	// The payload was assembled before this snapshot was taken. Replace its
+	// chart identity with the metadata that belongs to the bytes being sent.
+	payload["revision"] = revision
+	payload["fingerprint"] = fingerprint
 	if !s.sendWait(socket, payload) {
 		return
 	}
