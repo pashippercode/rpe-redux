@@ -35,6 +35,10 @@ export default {
   "chrome.ai.openSettingsHint": "Open AI-assisted development settings",
   "chrome.ai.quickDisable": "Turn off AI MCP access",
   "chrome.titlebar.unsavedHint": "Unsaved changes; save the chart",
+  "chrome.clipboardPermission.title": "Allow clipboard access",
+  "chrome.clipboardPermission.description":
+    "When the browser asks for permission, click “Allow” to copy charts between tabs and windows.",
+  "chrome.clipboardPermission.dismiss": "Dismiss clipboard permission prompt",
 
   "chrome.document.untitled": "Untitled chart",
 

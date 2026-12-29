@@ -31,6 +31,8 @@ export interface SelectionClipboardDependencies {
   clipboardMode(): { mirror?: boolean; keepTime?: boolean };
   setClipboardMode(mode: { mirror?: boolean; keepTime?: boolean }): void;
   systemClipboard?: SystemClipboard | null;
+  /** Arms the host permission explanation after a real clipboard action. */
+  onSystemClipboardAction?(action: SystemClipboardAction): void;
   notify(message: string, severity?: string): void;
   copiedMessage(count: number): string;
   clipboardReadFailed(message: string): string;
@@ -38,6 +40,9 @@ export interface SelectionClipboardDependencies {
   clipboardReceived(): string;
   invalidate(): void;
 }
+
+/** Clipboard actions that may need the optional system-clipboard permission. */
+export type SystemClipboardAction = "copy" | "cut" | "paste";
 
 export interface SelectionClipboardMode {
   mirror?: boolean;
@@ -99,9 +104,9 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
     try {
       text = await systemClipboard.readText();
     } catch (error) {
-      // Stop background polling after a permission denial so hosts never get
-      // flooded with repeated clipboard prompts outside a user gesture.
-      if (!reportFailure && isPermissionDeniedError(error)) {
+      // Stop background polling after any permission denial, including an
+      // explicit paste, so a revoked grant cannot restart a prompt loop.
+      if (isPermissionDeniedError(error)) {
         stopSystemSync();
       }
       if (reportFailure) {
@@ -175,6 +180,7 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
     const currentSession = session();
     const count = copyObjects(currentSession);
     if (count) {
+      deps.onSystemClipboardAction?.("copy");
       writeSystemClipboard();
       deps.notify(deps.copiedMessage(count), "success");
     }
@@ -187,6 +193,7 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
     const currentSession = session();
     const count = copyObjectsAllLayers(currentSession);
     if (count) {
+      deps.onSystemClipboardAction?.("copy");
       writeSystemClipboard();
       deps.notify(deps.copiedMessage(count), "success");
     }
@@ -199,6 +206,7 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
     const currentSession = session();
     const count = cutObjects(currentSession);
     if (count) {
+      deps.onSystemClipboardAction?.("cut");
       writeSystemClipboard();
     }
     deps.invalidate();
@@ -223,6 +231,16 @@ export function createSelectionClipboard(deps: SelectionClipboardDependencies) {
 
   /** Pastes at the session target beat, optionally preserving source times. */
   function paste(options: SelectionClipboardMode = {}): boolean {
+    deps.onSystemClipboardAction?.("paste");
+    const systemClipboard = deps.systemClipboard;
+    if (systemClipboard && systemClipboard.isReadAllowed && !systemClipboard.isReadAllowed()) {
+      // Keep the in-session clipboard path usable while the web prompt is waiting
+      // for a user gesture. A later paste can consume the external snapshot once
+      // permission has been granted.
+      deps.setClipboardMode(options);
+      pasteAt(deps.targetBeat(), deps.clipboardMode());
+      return true;
+    }
     void (async () => {
       await refreshFromSystem(true, true);
       deps.setClipboardMode(options);

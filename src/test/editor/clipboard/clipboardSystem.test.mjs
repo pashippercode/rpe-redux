@@ -168,6 +168,59 @@ test("external clipboard changes replace the session and toast only after startu
   assert.equal(target.clipboard[0].positionX, 0.75);
 });
 
+test("empty copies do not arm the system clipboard permission prompt", () => {
+  const actions = [];
+  const selection = createSelectionClipboard({
+    session: () => new EditorSession(createChart()),
+    targetLine: () => 0,
+    targetBeat: () => 0,
+    clipboardMode: () => ({}),
+    setClipboardMode: () => {},
+    systemClipboard: null,
+    onSystemClipboardAction: (action) => actions.push(action),
+    notify: () => {},
+    copiedMessage: () => "copied",
+    clipboardReadFailed: (message) => `read:${message}`,
+    clipboardWriteFailed: (message) => `write:${message}`,
+    clipboardReceived: () => "received",
+    invalidate: () => {},
+  });
+
+  selection.copy();
+  assert.deepEqual(actions, []);
+});
+
+test("permission-gated paste keeps the in-session clipboard available", () => {
+  const source = selectedSession();
+  copyObjects(source);
+  const target = new EditorSession(createChart());
+  attachClipboardSnapshot(target, clipboardSnapshot(source));
+  const actions = [];
+  const selection = createSelectionClipboard({
+    session: () => target,
+    targetLine: () => 0,
+    targetBeat: () => 0,
+    clipboardMode: () => ({}),
+    setClipboardMode: () => {},
+    systemClipboard: {
+      isReadAllowed: () => false,
+      readText: async () => "",
+      writeText: async () => {},
+    },
+    onSystemClipboardAction: (action) => actions.push(action),
+    notify: () => {},
+    copiedMessage: () => "copied",
+    clipboardReadFailed: (message) => `read:${message}`,
+    clipboardWriteFailed: (message) => `write:${message}`,
+    clipboardReceived: () => "received",
+    invalidate: () => {},
+  });
+
+  selection.paste();
+  assert.deepEqual(actions, ["paste"]);
+  assert.equal(target.chart.judgeLineList[0].notes.length, 1);
+});
+
 test("startSystemSync skips polling when silent clipboard reads are not granted", async () => {
   let readCalls = 0;
   const fakeClipboard = {

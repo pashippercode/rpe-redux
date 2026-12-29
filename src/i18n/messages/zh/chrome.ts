@@ -24,6 +24,10 @@ export default {
   "chrome.ai.openSettingsHint": "打开 AI 辅助开发设置",
   "chrome.ai.quickDisable": "关闭 AI 代码单元权限",
   "chrome.titlebar.unsavedHint": "有未保存的更改；保存谱面",
+  "chrome.clipboardPermission.title": "允许访问剪贴板",
+  "chrome.clipboardPermission.description":
+    "请在浏览器弹窗请求权限时点击“允许”，以获得在标签页与窗口间复制谱面的权限。",
+  "chrome.clipboardPermission.dismiss": "关闭剪贴板权限提示",
 
   "chrome.document.untitled": "未命名谱面",
 

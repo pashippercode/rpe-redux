@@ -118,6 +118,10 @@ import { bindEditorSelection } from "../bindings/selectionBindings.ts";
 import { createEditorFeedback } from "../session/feedback.ts";
 import { clearToasts } from "../../../../../../design/patterns/ToastHost.tsx";
 import { getChartInfoExpanded } from "../../../../../chrome/statusbar/chartInfoPresenter.ts";
+import {
+  getClipboardPermissionSnapshot,
+  subscribeClipboardPermission,
+} from "../../../../../platform/clipboardPermission.ts";
 import { bindEditorInteractions } from "../bindings/editorBindings.ts";
 import { canvasShortcutTarget } from "../input/canvasShortcutTarget.ts";
 import type { CanvasShortcutTarget } from "../../../../../platform/shortcuts/canvasShortcuts.ts";
@@ -542,7 +546,26 @@ export function createEditorAssembly(
   const { multiEdit, trajectoryPanel, multiLinePanel, linePanel, assetLibrary, curveEditor } =
     inspectorRuntime;
   batchControls.onCommit = () => multiEdit.clearPreview();
-  scope.add(selectionClipboard.startSystemSync());
+  let stopSystemSync = selectionClipboard.startSystemSync();
+  let lastClipboardPermission = getClipboardPermissionSnapshot().status;
+  const stopClipboardPermission = subscribeClipboardPermission(() => {
+    const next = getClipboardPermissionSnapshot().status;
+    if (next === lastClipboardPermission) {
+      return;
+    }
+    const previous = lastClipboardPermission;
+    lastClipboardPermission = next;
+    if (next === "granted" && previous !== "granted") {
+      stopSystemSync();
+      stopSystemSync = selectionClipboard.startSystemSync();
+    } else if (next === "denied" && previous === "granted") {
+      stopSystemSync();
+    }
+  });
+  scope.add(() => {
+    stopClipboardPermission();
+    stopSystemSync();
+  });
   scope.add(
     bindAnalysisActions({
       audioAnalysis,

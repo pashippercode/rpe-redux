@@ -27,6 +27,7 @@ import { useSetting } from "../../screens/settings/useSetting.ts";
 import type { WindowDisplayMode } from "../../platform/desktop/windowDisplay.ts";
 import { ThemeRegion } from "../../platform/ThemeRegion.tsx";
 import { ThemeRegionComposer } from "../../platform/ThemeRegionComposer.tsx";
+import { ClipboardPermissionBanner } from "./ClipboardPermissionBanner.tsx";
 
 /** Custom title row: brand mark, menu, and background-task badges. */
 export function TitleBar() {
@@ -78,6 +79,7 @@ export function TitleBar() {
         }
       />
       <ThemeRegion region="titlebar" />
+      <ClipboardPermissionBanner />
     </div>
   );
 }
