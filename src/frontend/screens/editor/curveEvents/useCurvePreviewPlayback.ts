@@ -16,14 +16,15 @@ import {
 import {
   editorLine,
   editorLoopRange,
+  editorMultiLineActive,
   editorMultiLineMode,
   editorMultiLineNoiseIndices,
-  editorNoiseTimelineActive,
+  editorNoiseOptions,
 } from "../../../../core/edit/state/publishedValues.ts";
+import { resolveCurveTarget } from "../../../../core/edit/events/curveTarget.ts";
 import type { EditorRuntime } from "../workspace/runtime/composition/EditorRuntime.tsx";
 import { applyCurvePreviewLine, curvePreviewLineTargets } from "./previewIsolation.ts";
 import { curvePreviewState, updateCurvePreview } from "./store.ts";
-import { resolveCurveTarget } from "./target.ts";
 
 /** Clamp the transport beat to a 0-1 progress inside the A-B range. */
 function progressInside(start: number, end: number, beat: number): number {
@@ -50,7 +51,12 @@ export function useCurvePreviewPlayback(options: {
 }): void {
   const { active, previewLineOnly, runtime } = options;
   const publishedLine = useSyncExternalStore(editorLine.subscribe, editorLine.get, editorLine.get);
-  const multiLineMode = useSyncExternalStore(
+  useSyncExternalStore(
+    editorMultiLineActive.subscribe,
+    editorMultiLineActive.get,
+    editorMultiLineActive.get,
+  );
+  useSyncExternalStore(
     editorMultiLineMode.subscribe,
     editorMultiLineMode.get,
     editorMultiLineMode.get,
@@ -60,10 +66,12 @@ export function useCurvePreviewPlayback(options: {
     editorMultiLineNoiseIndices.get,
     editorMultiLineNoiseIndices.get,
   );
-  const noiseTimelineActive = useSyncExternalStore(
-    editorNoiseTimelineActive.subscribe,
-    editorNoiseTimelineActive.get,
-    editorNoiseTimelineActive.get,
+  // Noise options republish on every chart content revision, so using the
+  // snapshot in this effect refreshes isolation after edits and undo/redo.
+  const noiseOptions = useSyncExternalStore(
+    editorNoiseOptions.subscribe,
+    editorNoiseOptions.get,
+    editorNoiseOptions.get,
   );
   const activeNoiseKey = useSyncExternalStore(
     selectedBlockAreaId.subscribe,
@@ -78,11 +86,7 @@ export function useCurvePreviewPlayback(options: {
   const onProgressRef = useRef(options.onProgress);
   onProgressRef.current = options.onProgress;
 
-  const effectiveNoiseMode = noiseTimelineActive
-    ? multiLineMode === "noise"
-      ? "multi"
-      : "single"
-    : (runtime?.session.noiseMode ?? "none");
+  const effectiveNoiseMode = runtime?.session.noiseMode ?? "none";
 
   // Apply preview isolation for the resolved target: judge lines keep their red
   // focus highlight and optional soloLine, while native noise targets never
@@ -134,6 +138,7 @@ export function useCurvePreviewPlayback(options: {
     activeNoiseKey,
     effectiveNoiseMode,
     multiLineNoiseIndices,
+    noiseOptions,
     previewLineOnly,
     publishedLine,
     runtime,

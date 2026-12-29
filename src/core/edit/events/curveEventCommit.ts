@@ -10,19 +10,15 @@ import { t } from "../../../i18n/index.ts";
 import type { Chart } from "../../global/chart/chart.ts";
 import { isChartObjectId } from "../../global/chart/identity.ts";
 import { beatValue, compareBeats, toBeat, type Beat } from "../../global/chart/timing/beat.ts";
-import { TempoMap } from "../../global/chart/timing/tempo.ts";
+import { tryCreateTempoMap } from "../../global/chart/timing/tempo.ts";
 import {
   buildCurveEventPieces,
   spliceTrackEvents,
+  type CurveSamplePoint,
   type TrackSpliceMode,
 } from "../../global/chart/trajectory/curvePathPieces.ts";
+import { checkSessionCollaborationLocks } from "../session/collaborationLockSeam.ts";
 import type { EditorSession } from "../session/session.ts";
-
-/** One sampled 2D chart coordinate produced by a curve path or equation. */
-export interface CurveSamplePoint {
-  readonly x: number;
-  readonly y: number;
-}
 
 /** Inputs for committing sampled 2D curve points onto one judge-line event layer. */
 export interface CommitJudgeLineCurveOptions {
@@ -48,15 +44,6 @@ export interface CommitJudgeLineCurveResult {
 
 const ZERO_BEAT: Beat = [0, 0, 1];
 
-/** Build a `TempoMap` when the chart carries valid BPM entries, or `undefined`. */
-function tryCreateTempoMap(chart: Chart): TempoMap | undefined {
-  try {
-    return new TempoMap(chart.BPMList);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Build and commit sampled 2D curve points as ordinary `moveXEvents`/`moveYEvents`
  * on one judge line. Throws `curve.*` error codes on invalid input or read-only sessions.
@@ -68,8 +55,14 @@ export function commitJudgeLineCurveEvents(
   if (!session.editable) {
     throw new Error("curve.readonly");
   }
-  const startBeat = toBeat(options.startBeat);
-  const endBeat = toBeat(options.endBeat);
+  let startBeat: Beat;
+  let endBeat: Beat;
+  try {
+    startBeat = toBeat(options.startBeat);
+    endBeat = toBeat(options.endBeat);
+  } catch {
+    throw new Error("curve.range.invalid");
+  }
   if (compareBeats(startBeat, ZERO_BEAT) < 0) {
     throw new Error("curve.range.invalid");
   }
@@ -114,7 +107,7 @@ export function commitJudgeLineCurveEvents(
   }
   const existingLayer = layers[options.layer] ?? {};
   const mode: TrackSpliceMode = options.replace ? (options.spliceMode ?? "replace") : "reject";
-  const tempo = mode === "trim" ? tryCreateTempoMap(chart) : undefined;
+  const tempo = mode === "trim" ? (tryCreateTempoMap(chart.BPMList) ?? undefined) : undefined;
   const bpmFactor = line.bpmfactor ?? 1;
 
   const splicedX = spliceTrackEvents(existingLayer.moveXEvents, xEvents, startBeat, endBeat, {
@@ -137,6 +130,15 @@ export function commitJudgeLineCurveEvents(
   const next: Chart = { ...chart, judgeLineList: lines };
   const beforeSelection = session.selectionState();
   const metadata = isChartObjectId(line.id) ? { affectedObjectIds: [line.id] } : {};
+  const lockConflicts = checkSessionCollaborationLocks(
+    session,
+    chart,
+    next,
+    isChartObjectId(line.id) ? [line.id] : [],
+  );
+  if (lockConflicts.length > 0) {
+    throw new Error("curve.locked");
+  }
   const committed = session.commitChart(
     options.label ?? t("editorPanels.curvePreview.authoring.commitGenerate"),
     next,

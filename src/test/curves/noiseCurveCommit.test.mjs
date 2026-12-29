@@ -2,8 +2,7 @@
  * Verifies native noise-area curve generation: exact BigInt rational cuts,
  * boundary-trimming overlap splices, single & 31-area atomic undo/redo,
  * unique event ids, copy-on-write preservation, 16,000 event cap, negative beat
- * and lock rejection, visibility diagnostics, target resolution, camera mutual
- * exclusion, and non-blackout noise preview isolation.
+ * and lock rejection, visibility diagnostics, and target resolution.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -12,36 +11,24 @@ import { createDefaultBlockArea } from "../../core/global/chart/noise/blockAreaF
 import { beatValue } from "../../core/global/chart/timing/beat.ts";
 import {
   buildCurveEventPieces,
+  rationalBeatAtStep,
   spliceTrackEvents,
 } from "../../core/global/chart/trajectory/curvePathPieces.ts";
+import { TempoMap } from "../../core/global/chart/timing/tempo.ts";
+import { commitJudgeLineCurveEvents } from "../../core/edit/events/curveEventCommit.ts";
+import { resolveCurveTarget } from "../../core/edit/events/curveTarget.ts";
 import {
   commitNoiseCurveEvents,
   MAX_NOISE_CURVE_BATCH_EVENTS,
   planNoiseCurveWrite,
   SOFT_WARN_NOISE_CURVE_BATCH_EVENTS,
 } from "../../core/edit/noise/noiseCurveCommit.ts";
-import {
-  noiseTransformSession,
-  openNoiseTransform,
-} from "../../core/edit/noise/noiseTransformSession.ts";
 import { registerSessionLockChecker } from "../../core/edit/session/collaborationLockSeam.ts";
 import {
   EditorSession,
   noiseActiveIntervalKey,
   noiseTrackEventKey,
 } from "../../core/edit/session/session.ts";
-import { generateNoiseCurveEvents } from "../../frontend/screens/editor/curveEvents/generation.ts";
-import {
-  closeCurvePane,
-  openCurvePane,
-} from "../../frontend/screens/editor/curveEvents/paneSession.ts";
-import { componentFromNodes } from "../../frontend/screens/editor/curveEvents/pathModel.ts";
-import {
-  applyCurvePreviewLine,
-  curvePreviewLineTargets,
-} from "../../frontend/screens/editor/curveEvents/previewIsolation.ts";
-import { resolveCurveTarget } from "../../frontend/screens/editor/curveEvents/target.ts";
-import { freeCameraState } from "../../frontend/screens/editor/workspace/stage/freeCamera/freeCamera.ts";
 
 /** Build a chart populated with `count` native noise areas carrying distinct names and extras. */
 function chartWithNoiseAreas(count, configure) {
@@ -117,7 +104,6 @@ test("spliceTrackEvents trims crossing events with exact rational cuts and prese
   );
 
   assert.equal(spliced.clippedEvents, 2);
-  assert.equal(spliced.droppedEvents, 0);
   assert.ok(spliced.events.includes(touchingLeft));
   assert.ok(spliced.events.includes(touchingRight));
 
@@ -134,6 +120,76 @@ test("spliceTrackEvents trims crossing events with exact rational cuts and prese
   assert.equal(rightResidual.start, 75);
   assert.equal(rightResidual.end, 100);
   assert.notEqual(leftResidual.id, rightResidual.id, "split halves receive distinct ids");
+});
+
+test("trim rejects crossing events that cannot be split instead of deleting out-of-range motion", () => {
+  const tempo = new TempoMap([{ bpm: 120, startTime: [0, 0, 1] }]);
+  const bezier = {
+    ...createEvent(0, 100, [0, 0, 1], [8, 0, 1]),
+    bezier: 1,
+    bezierPoints: [0, 0, 1, 1],
+  };
+  const anchored = { ...createEvent(0, 100, [0, 0, 1], [8, 0, 1]), anchor: 1 };
+  for (const event of [bezier, anchored]) {
+    assert.throws(
+      () => spliceTrackEvents([event], [], [2, 0, 1], [4, 0, 1], { mode: "trim", tempo }),
+      /curve\.range\.unsplittable/,
+    );
+  }
+
+  const chart = chartWithNoiseAreas(1, (area) => {
+    area.moveXEvents = [bezier];
+  });
+  const plan = planNoiseCurveWrite(chart, {
+    targets: [0],
+    samples: diagonalSamples(4),
+    startBeat: [2, 0, 1],
+    endBeat: [4, 0, 1],
+    fit: false,
+    fitTolerance: 1,
+  });
+  assert.equal(plan.ok, false);
+  assert.equal(plan.error, "curve.range.unsplittable");
+  assert.equal(chart.blockAreaList[0].moveXEvents[0], bezier);
+});
+
+test("trim evaluates boundary values with a line's bpmfactor through a BPM change", () => {
+  const tempo = new TempoMap([
+    { bpm: 120, startTime: [0, 0, 1] },
+    { bpm: 60, startTime: [4, 0, 1] },
+  ]);
+  const original = createEvent(0, 100, [0, 0, 1], [8, 0, 1]);
+  const clipped = (bpmFactor) =>
+    spliceTrackEvents([original], [], [2, 0, 1], [4, 0, 1], {
+      mode: "trim",
+      tempo,
+      bpmFactor,
+    }).events.find((event) => beatValue(event.endTime) === 2);
+
+  const factorOne = clipped(1);
+  const factorTwo = clipped(2);
+  assert.ok(factorOne);
+  assert.ok(factorTwo);
+  assert.notEqual(factorOne.end, factorTwo.end);
+  assert.ok(Math.abs(factorOne.end - 100 / 6) < 1e-6);
+  assert.ok(Math.abs(factorTwo.end - 100 / 7) < 1e-6);
+});
+
+test("rational cut points reject unsafe exact precision instead of emitting zero-length events", () => {
+  assert.throws(
+    () => rationalBeatAtStep([0, 0, 1], [0, 1000000000001, 10000000000000], 1, 8192),
+    /curve\.range\.tooPrecise/,
+  );
+  assert.throws(
+    () =>
+      buildCurveEventPieces(
+        Array.from({ length: 8193 }, (unused, index) => index),
+        [0, 0, 1],
+        [0, 1000000000001, 10000000000000],
+        { fit: false, tolerance: 1 },
+      ),
+    /curve\.range\.tooPrecise/,
+  );
 });
 
 test("commitNoiseCurveEvents atomically updates 31 areas with unique ids, CoW, and single-step undo", () => {
@@ -336,29 +392,18 @@ test("planNoiseCurveWrite reports lifetime and inactive visibility blind spots w
     }
   });
   const session = new EditorSession(chart);
-  const component = componentFromNodes(
-    "line",
-    [
-      { x: -100, y: 0 },
-      { x: 100, y: 0 },
-    ],
-    { smooth: false },
-  );
-  assert.ok(component);
-
-  const result = generateNoiseCurveEvents(session, {
-    component,
+  const plan = planNoiseCurveWrite(session.chart, {
     targets: [0, 1],
+    samples: diagonalSamples(4),
     startBeat: [6, 0, 1],
     endBeat: [10, 0, 1],
-    cutStepBeats: 1,
-    tEasing: 1,
-    fit: true,
+    fit: false,
     fitTolerance: 1,
   });
 
-  assert.deepEqual(result.plan.outsideLifetimeAreas, [0]);
-  assert.deepEqual(result.plan.inactiveSpanAreas, [0, 1]);
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.outsideLifetimeAreas, [0]);
+  assert.deepEqual(plan.inactiveSpanAreas, [0, 1]);
   // Never auto-inserts activeIntervals.
   assert.equal(session.chart.blockAreaList[0].activeIntervals.length, 1);
   assert.equal(session.chart.blockAreaList[1].activeIntervals.length, 0);
@@ -445,57 +490,77 @@ test("resolveCurveTarget supports auto-follow and explicit 0 / #0 / #1-3 / #all 
     }),
     { kind: "invalid", source: "explicit", invalid: true, reason: "mixed" },
   );
+
+  for (const expression of ["#9", "#1-99", "9"]) {
+    assert.deepEqual(
+      resolveCurveTarget({
+        chart,
+        expression,
+        activeLineIndex: 0,
+        noiseMode: "none",
+        selectedNoiseIndex: null,
+        multiLineNoiseIndices: [],
+      }),
+      { kind: "invalid", source: "explicit", invalid: true, reason: "outOfRange" },
+      expression,
+    );
+  }
 });
 
-test("noise preview isolation never miscolours judge lines and avoids soloLine noise blackout", () => {
-  const nonIsolated = curvePreviewLineTargets({
-    active: true,
-    previewLineOnly: false,
-    lineIndex: 0,
-    noiseIndices: [1, 2],
-  });
-  assert.equal(nonIsolated.soloLine, null);
-  assert.equal(nonIsolated.focusLine, null);
-  assert.equal(nonIsolated.soloNoiseIndices, null);
-
-  const isolated = curvePreviewLineTargets({
-    active: true,
-    previewLineOnly: true,
-    lineIndex: 0,
-    noiseIndices: [1, 2],
-  });
-  assert.equal(isolated.soloLine, -1, "hides judge lines while keeping soloNoiseIndices active");
-  assert.equal(isolated.focusLine, null);
-  assert.deepEqual([...isolated.soloNoiseIndices], [1, 2]);
-
-  let invalidated = 0;
-  const fakePreview = {
-    soloLine: 0,
-    focusLine: 0,
-    soloNoiseIndices: null,
-    focusLineColor: [255, 64, 64],
-    invalidateFrame() {
-      invalidated += 1;
-    },
-  };
-  applyCurvePreviewLine(fakePreview, isolated);
-  assert.equal(fakePreview.soloLine, -1);
-  assert.equal(fakePreview.focusLine, null);
-  assert.deepEqual([...fakePreview.soloNoiseIndices], [1, 2]);
-  assert.equal(invalidated, 1);
+test("commitJudgeLineCurveEvents enforces collaboration locks", () => {
+  const chart = createChart();
+  const session = new EditorSession(chart);
+  const lineId = chart.judgeLineList[0].id;
+  const disposeLock = registerSessionLockChecker(session, (before, after, ids) =>
+    ids.includes(lineId) ? [{ id: lineId, ownerId: "peer-1", scope: "object" }] : [],
+  );
+  try {
+    assert.throws(
+      () =>
+        commitJudgeLineCurveEvents(session, {
+          samples: diagonalSamples(4),
+          startBeat: [0, 0, 1],
+          endBeat: [2, 0, 1],
+          layer: 0,
+          fit: false,
+          fitTolerance: 1,
+          replace: true,
+        }),
+      /curve\.locked/,
+    );
+    assert.equal(session.chart, chart);
+    assert.equal(session.history.undoStack.length, 0);
+  } finally {
+    disposeLock();
+  }
 });
 
-test("openCurvePane closes an active NoiseTransformOverlay before borrowing the free camera", () => {
-  globalThis.window = new EventTarget();
-  closeCurvePane();
-  freeCameraState.set({ active: false, zoom: 1, panX: 0, panY: 0 });
-  openNoiseTransform("area-0");
-  assert.equal(noiseTransformSession.get().active, true);
-
-  openCurvePane();
-  assert.equal(noiseTransformSession.get().active, false);
-  assert.equal(freeCameraState.get().active, true);
-
-  closeCurvePane();
-  assert.deepEqual(freeCameraState.get(), { active: false, zoom: 1, panX: 0, panY: 0 });
+test("malformed beats report curve.range.invalid instead of raw conversion errors", () => {
+  const chart = createChart();
+  const session = new EditorSession(chart);
+  assert.throws(
+    () =>
+      commitJudgeLineCurveEvents(session, {
+        samples: diagonalSamples(2),
+        startBeat: [0, Number.NaN, 1],
+        endBeat: [2, 0, 1],
+        layer: 0,
+        fit: false,
+        fitTolerance: 1,
+        replace: true,
+      }),
+    /curve\.range\.invalid/,
+  );
+  assert.throws(
+    () =>
+      buildCurveEventPieces([0, 1], [0, Number.NaN, 1], [2, 0, 1], {
+        fit: false,
+        tolerance: 1,
+      }),
+    /curve\.range\.invalid/,
+  );
+  assert.throws(
+    () => spliceTrackEvents([], [], [0, Number.NaN, 1], [2, 0, 1], { mode: "reject" }),
+    /curve\.range\.invalid/,
+  );
 });

@@ -44,6 +44,8 @@ const CONTEXT_RESTORE_GRACE_MS = 1500;
 const PIPELINE_STABLE_RESET_MS = 5000;
 
 /** Optional per-frame policy overrides for `NoiseAreaRenderer.draw()`. */
+export type NoiseSoloIndices = ReadonlySet<number> | null;
+
 export interface NoiseAreaDrawOptions {
   /** Allow 2D Canvas fallback when detailed GPU noise is unavailable; defaults to true. */
   readonly allowFallback?: boolean;
@@ -54,7 +56,7 @@ export interface NoiseAreaDrawOptions {
    * native noise areas are rendered and targets outside their lifetime render
    * in hatched `disabled` preview style so curve authoring never turns blind.
    */
-  readonly soloNoiseIndices?: ReadonlySet<number> | null;
+  readonly soloNoiseIndices?: NoiseSoloIndices;
 }
 
 /** Minimal NoiseField GPU pipeline contract consumed by `NoiseAreaRenderer`. */

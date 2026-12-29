@@ -6,10 +6,9 @@
  * commits to `core/global/chart/trajectory/curvePathPieces.ts`,
  * `core/edit/events/curveEventCommit.ts`, and `core/edit/noise/noiseCurveCommit.ts`.
  */
-import type { Chart, JudgeLineEvent } from "../../../../core/global/chart/chart.ts";
+import type { Chart } from "../../../../core/global/chart/chart.ts";
 import { beatValue, toBeat, type Beat } from "../../../../core/global/chart/timing/beat.ts";
 import {
-  buildCurveEventPieces,
   easedPathProgress,
   easedSampleProgresses,
   MAX_CURVE_CUT_INTERVALS,
@@ -71,21 +70,6 @@ export interface GenerateResult {
   count: number;
 }
 
-/**
- * Turn one sampled axis into ordinary events using the shared core builder.
- *
- * Retained here as a thin compatibility wrapper for existing callers and tests.
- */
-export function curveEventPieces(
-  values: readonly number[],
-  startBeat: Beat | number,
-  endBeat: Beat | number,
-  fit: boolean,
-  tolerance: number,
-): JudgeLineEvent[] {
-  return buildCurveEventPieces(values, startBeat, endBeat, { fit, tolerance });
-}
-
 /** Sample a vector path component across the cut intervals of `[startBeat, endBeat]`. */
 function sampleComponentForRange(
   component: CurvePathComponent,
@@ -94,8 +78,14 @@ function sampleComponentForRange(
   cutStepBeats: number,
   tEasing: number,
 ) {
-  const start = toBeat(startBeat);
-  const end = toBeat(endBeat);
+  let start: Beat;
+  let end: Beat;
+  try {
+    start = toBeat(startBeat);
+    end = toBeat(endBeat);
+  } catch {
+    throw new Error("curve.range.invalid");
+  }
   const span = beatValue(end) - beatValue(start);
   if (!(span > 0)) {
     throw new Error("curve.range.invalid");

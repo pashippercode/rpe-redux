@@ -7,6 +7,7 @@
  * areas without touching `activeIntervals`, `appearTime`/`disappearTime`,
  * legacy `_reduxNoiseLine`, or anchored `rotate`/`scale` prefix matrices.
  */
+import { t } from "../../../i18n/index.ts";
 import type { Chart } from "../../global/chart/chart.ts";
 import { assertEventTrackStructure } from "../../global/chart/chartValidation.ts";
 import {
@@ -23,13 +24,13 @@ import {
   toBeat,
   type Beat,
 } from "../../global/chart/timing/beat.ts";
-import { TempoMap } from "../../global/chart/timing/tempo.ts";
+import { tryCreateTempoMap } from "../../global/chart/timing/tempo.ts";
 import {
   buildCurveEventPieces,
   spliceTrackEvents,
+  type CurveSamplePoint,
   type TrackSpliceMode,
 } from "../../global/chart/trajectory/curvePathPieces.ts";
-import type { CurveSamplePoint } from "../events/curveEventCommit.ts";
 import { checkSessionCollaborationLocks } from "../session/collaborationLockSeam.ts";
 import { parseNoiseSelectionKey, type EditorSession } from "../session/session.ts";
 import type { BlockAreaTarget } from "./blockAreaIntervalEdits.ts";
@@ -82,7 +83,6 @@ export interface NoiseCurveWritePlan {
   readonly inactiveSpanAreas: readonly number[];
   readonly clippedEvents: number;
   readonly replacedEvents: number;
-  readonly droppedEvents: number;
   readonly templateX: readonly BlockAreaEvent[];
   readonly templateY: readonly BlockAreaEvent[];
 }
@@ -113,19 +113,9 @@ function failedPlan(
     inactiveSpanAreas: partial.inactiveSpanAreas ?? [],
     clippedEvents: partial.clippedEvents ?? 0,
     replacedEvents: partial.replacedEvents ?? 0,
-    droppedEvents: partial.droppedEvents ?? 0,
     templateX: [],
     templateY: [],
   };
-}
-
-/** Build a `TempoMap` when the chart carries valid BPM entries, or `undefined`. */
-function tryCreateTempoMap(chart: Chart): TempoMap | undefined {
-  try {
-    return new TempoMap(chart.BPMList);
-  } catch {
-    return undefined;
-  }
 }
 
 /** Clone one template curve event with fresh beat copies and a unique `ChartObjectId`. */
@@ -313,10 +303,9 @@ export function planNoiseCurveWrite(
   }
 
   const spliceMode: TrackSpliceMode = options.spliceMode ?? "trim";
-  const tempo = spliceMode === "trim" ? tryCreateTempoMap(chart) : undefined;
+  const tempo = spliceMode === "trim" ? (tryCreateTempoMap(chart.BPMList) ?? undefined) : undefined;
   let clippedEvents = 0;
   let replacedEvents = 0;
-  let droppedEvents = 0;
 
   try {
     for (const index of targetIndices) {
@@ -331,7 +320,6 @@ export function planNoiseCurveWrite(
       });
       clippedEvents += splicedX.clippedEvents + splicedY.clippedEvents;
       replacedEvents += splicedX.replacedEvents + splicedY.replacedEvents;
-      droppedEvents += splicedX.droppedEvents + splicedY.droppedEvents;
     }
   } catch (error) {
     const code = error instanceof Error ? error.message : "curve.range.occupied";
@@ -359,7 +347,6 @@ export function planNoiseCurveWrite(
     inactiveSpanAreas: visibility.inactiveSpanAreas,
     clippedEvents,
     replacedEvents,
-    droppedEvents,
     templateX,
     templateY,
   };
@@ -392,7 +379,8 @@ export function commitNoiseCurveEvents(
   }
 
   const spliceMode: TrackSpliceMode = options.spliceMode ?? "trim";
-  const tempo = spliceMode === "trim" ? tryCreateTempoMap(session.chart) : undefined;
+  const tempo =
+    spliceMode === "trim" ? (tryCreateTempoMap(session.chart.BPMList) ?? undefined) : undefined;
   const targetSet = new Set(plan.targetIndices);
   const affectedObjectIds: ChartObjectId[] = [];
   const nextAreas: BlockArea[] = areas.map((area, areaIndex) => {
@@ -459,13 +447,11 @@ export function commitNoiseCurveEvents(
   const afterSelection = {
     ...beforeSelection,
     focus: "events" as const,
-    ...(survivingNoiseSelection.length > 0
-      ? { noiseSelection: survivingNoiseSelection }
-      : { noiseSelection: [] }),
+    noiseSelection: survivingNoiseSelection,
   };
 
   const committed = session.commitChart(
-    options.label ?? "Generate noise curve events",
+    options.label ?? t("editorPanels.curvePreview.noise.commitGenerate"),
     nextChart,
     beforeSelection,
     { affectedObjectIds },

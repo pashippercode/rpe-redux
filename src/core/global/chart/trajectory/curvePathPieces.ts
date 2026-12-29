@@ -13,12 +13,11 @@ import {
   beatFromBigFraction,
   beatValue,
   compareBeats,
-  fromNumber,
   toBeat,
   type Beat,
 } from "../timing/beat.ts";
 import { EventTrack } from "../timing/events.ts";
-import type { TempoMap } from "../timing/tempo.ts";
+import { tempoForBpmFactor, type TempoMap, type TempoSource } from "../timing/tempo.ts";
 import { easing } from "../../../utils/easing.ts";
 import { simplifyTrajectorySamples } from "./trajectorySimplify.ts";
 
@@ -36,13 +35,19 @@ export interface CurveEventPieceOptions {
   readonly tolerance: number;
 }
 
+/** One sampled 2D chart coordinate produced by a curve path or equation. */
+export interface CurveSamplePoint {
+  readonly x: number;
+  readonly y: number;
+}
+
 /** Options accepted by {@link spliceTrackEvents}. */
 export interface SpliceTrackEventsOptions {
   /** How overlapping existing events are handled; defaults to `"replace"`. */
   readonly mode?: TrackSpliceMode;
   /** Optional tempo map used to evaluate eased events when trimming at cut beats. */
   readonly tempo?: TempoMap;
-  /** Optional line `bpmfactor` forwarded to `EventTrack` when trimming judge-line tracks. */
+  /** Optional line `bpmfactor` applied to the tempo used when evaluating judge-line trims. */
   readonly bpmFactor?: number;
 }
 
@@ -51,7 +56,6 @@ export interface SpliceTrackEventsResult<T extends JudgeLineEvent> {
   readonly events: T[];
   readonly clippedEvents: number;
   readonly replacedEvents: number;
-  readonly droppedEvents: number;
 }
 
 /** Zero beat sentinel used for non-negative range checks. */
@@ -88,8 +92,8 @@ export function easedSampleProgresses(count: number, tEasing: number): number[] 
  *
  * Uses BigInt rational arithmetic `start + (end - start) * index / count` with
  * exact endpoint pinning so `index === 0` equals `start` and `index === count`
- * equals `end`. Falls back to `fromNumber` only if an intermediate denominator
- * exceeds JavaScript safe integers.
+ * equals `end`. Throws `"curve.range.tooPrecise"` if an intermediate denominator
+ * cannot be represented with safe integers.
  */
 export function rationalBeatAtStep(
   startBeat: Beat,
@@ -114,9 +118,16 @@ export function rationalBeatAtStep(
   try {
     return beatFromBigFraction(numerator, denominator);
   } catch {
-    const startVal = beatValue(startBeat);
-    const endVal = beatValue(endBeat);
-    return fromNumber(startVal + ((endVal - startVal) * index) / count);
+    throw new Error("curve.range.tooPrecise");
+  }
+}
+
+/** Normalize a curve beat input, mapping malformed tuples to the curve error contract. */
+function parseCurveBeat(value: Beat | number): Beat {
+  try {
+    return toBeat(value);
+  } catch {
+    throw new Error("curve.range.invalid");
   }
 }
 
@@ -141,8 +152,8 @@ export function buildCurveEventPieces(
   if (!values.every(Number.isFinite)) {
     throw new Error("curve.values.invalid");
   }
-  const start = toBeat(startBeat);
-  const end = toBeat(endBeat);
+  const start = parseCurveBeat(startBeat);
+  const end = parseCurveBeat(endBeat);
   if (compareBeats(start, ZERO_BEAT) < 0) {
     throw new Error("curve.range.negative");
   }
@@ -195,8 +206,7 @@ function buildClippedSegment<T extends JudgeLineEvent>(
   clipStart: Beat,
   clipEnd: Beat,
   keepId: boolean,
-  tempo: TempoMap | undefined,
-  bpmFactor: number,
+  tempo: TempoSource | undefined,
 ): T {
   const startNum = Number(original.start);
   const endNum = Number(original.end);
@@ -221,7 +231,7 @@ function buildClippedSegment<T extends JudgeLineEvent>(
     if (totalSec > 0) {
       const clipStartSec = tempo.seconds(clipStart);
       const clipEndSec = tempo.seconds(clipEnd);
-      const track = new EventTrack([original], tempo, bpmFactor);
+      const track = new EventTrack([original], tempo);
       nextBase.start = Number(track.value(clipStartSec));
       nextBase.end = Number(track.value(clipEndSec));
       nextBase.easingLeft = left + (easingSpan * (clipStartSec - origStartSec)) / totalSec;
@@ -266,8 +276,8 @@ function buildClippedSegment<T extends JudgeLineEvent>(
  * - `"replace"`: removes strictly intersecting events while keeping events that
  *   only touch `startBeat` or `endBeat`.
  * - `"trim"`: clips surviving left/right portions of crossing standard events
- *   using exact rational cut beats and drops unsplittable crossing events
- *   (Bezier, trajectory, or anchored transforms) safely.
+ *   using exact rational cut beats and throws `"curve.range.unsplittable"` for
+ *   crossing Bezier, trajectory, or anchored events that cannot be split safely.
  */
 export function spliceTrackEvents<T extends JudgeLineEvent>(
   existing: readonly T[] | undefined,
@@ -277,8 +287,8 @@ export function spliceTrackEvents<T extends JudgeLineEvent>(
   options: SpliceTrackEventsOptions = {},
 ): SpliceTrackEventsResult<T> {
   const mode: TrackSpliceMode = options.mode ?? "replace";
-  const start = toBeat(startBeat);
-  const end = toBeat(endBeat);
+  const start = parseCurveBeat(startBeat);
+  const end = parseCurveBeat(endBeat);
   const source = existing ?? [];
   const bpmFactor =
     typeof options.bpmFactor === "number" &&
@@ -286,6 +296,8 @@ export function spliceTrackEvents<T extends JudgeLineEvent>(
     options.bpmFactor > 0
       ? options.bpmFactor
       : 1;
+  const clippingTempo =
+    options.tempo && bpmFactor !== 1 ? tempoForBpmFactor(options.tempo, bpmFactor) : options.tempo;
 
   if (mode === "reject") {
     if (source.some((event) => strictlyOverlapsRange(event, start, end))) {
@@ -294,13 +306,12 @@ export function spliceTrackEvents<T extends JudgeLineEvent>(
     const combined = [...source, ...incoming].sort((left, right) =>
       compareBeats(left.startTime, right.startTime),
     );
-    return { events: combined, clippedEvents: 0, replacedEvents: 0, droppedEvents: 0 };
+    return { events: combined, clippedEvents: 0, replacedEvents: 0 };
   }
 
   const survivors: T[] = [];
   let clippedEvents = 0;
   let replacedEvents = 0;
-  let droppedEvents = 0;
 
   for (const event of source) {
     if (!strictlyOverlapsRange(event, start, end)) {
@@ -318,19 +329,14 @@ export function spliceTrackEvents<T extends JudgeLineEvent>(
       continue;
     }
     if (isUnsplittableEvent(event)) {
-      droppedEvents += 1;
-      continue;
+      throw new Error("curve.range.unsplittable");
     }
     if (hasLeft) {
-      survivors.push(
-        buildClippedSegment(event, event.startTime, start, true, options.tempo, bpmFactor),
-      );
+      survivors.push(buildClippedSegment(event, event.startTime, start, true, clippingTempo));
       clippedEvents += 1;
     }
     if (hasRight) {
-      survivors.push(
-        buildClippedSegment(event, end, event.endTime, !hasLeft, options.tempo, bpmFactor),
-      );
+      survivors.push(buildClippedSegment(event, end, event.endTime, !hasLeft, clippingTempo));
       clippedEvents += 1;
     }
   }
@@ -338,5 +344,5 @@ export function spliceTrackEvents<T extends JudgeLineEvent>(
   const combined = [...survivors, ...incoming].sort((left, right) =>
     compareBeats(left.startTime, right.startTime),
   );
-  return { events: combined, clippedEvents, replacedEvents, droppedEvents };
+  return { events: combined, clippedEvents, replacedEvents };
 }

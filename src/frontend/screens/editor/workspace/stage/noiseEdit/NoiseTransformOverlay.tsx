@@ -51,16 +51,17 @@ import { useTranslation } from "../../../../../../i18n/react.ts";
 import { useEditorRuntime } from "../../runtime/composition/EditorRuntime.tsx";
 import { previewCameraView } from "../../preview/scene/previewCamera.ts";
 import {
-  borrowFreeCamera,
   freeCameraState,
   isFreeCameraDragButton,
-  releaseFreeCamera,
   resetFreeCamera,
   setFreeCameraView,
   wheelZoomDelta,
   zoomFreeCameraAt,
-  type FreeCameraState,
 } from "../freeCamera/freeCamera.ts";
+import {
+  acquireNoiseTransformCamera,
+  releaseNoiseTransformCamera,
+} from "./noiseTransformCamera.ts";
 import { NoiseTransformDock, type NoiseTransformTargetOption } from "./NoiseTransformDock.tsx";
 import { NoiseTransformGizmo } from "./NoiseTransformGizmo.tsx";
 import { NoiseStageScrub } from "./NoiseStageScrub.tsx";
@@ -113,7 +114,6 @@ export function NoiseTransformOverlay() {
   );
   const rootRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<ActiveGesture | null>(null);
-  const previousCameraRef = useRef<FreeCameraState | null>(null);
   const draftVersionRef = useRef(0);
   const frameRef = useRef<NoiseStageFrame | null>(null);
   const [frame, setFrame] = useState<NoiseStageFrame | null>(null);
@@ -144,17 +144,11 @@ export function NoiseTransformOverlay() {
   // exact prior camera pose and activation when it closes or unmounts.
   useEffect(() => {
     if (active) {
-      if (!previousCameraRef.current) {
-        previousCameraRef.current = borrowFreeCamera();
-      }
+      acquireNoiseTransformCamera();
       return undefined;
     }
     gestureRef.current = null;
-    const saved = previousCameraRef.current;
-    if (saved) {
-      previousCameraRef.current = null;
-      releaseFreeCamera(saved);
-    }
+    releaseNoiseTransformCamera();
     return undefined;
   }, [active]);
 
@@ -162,11 +156,7 @@ export function NoiseTransformOverlay() {
     () => () => {
       gestureRef.current = null;
       closeNoiseTransform();
-      const saved = previousCameraRef.current;
-      if (saved) {
-        previousCameraRef.current = null;
-        releaseFreeCamera(saved);
-      }
+      releaseNoiseTransformCamera();
     },
     [],
   );

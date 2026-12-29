@@ -6,6 +6,7 @@
  * judge lines or letting `soloLine` hide noise rendering.
  */
 import type { Preview } from "../workspace/preview/scene/preview.ts";
+import type { NoiseSoloIndices } from "../workspace/preview/render/noiseAreaRenderer.ts";
 
 /** Highlight colour for the edited judge line. */
 const CURVE_FOCUS_COLOR = [255, 64, 64] as const;
@@ -17,7 +18,7 @@ const HIDE_ALL_JUDGE_LINES = -1;
 export interface CurvePreviewLineTargets {
   readonly soloLine: number | null;
   readonly focusLine: number | null;
-  readonly soloNoiseIndices?: ReadonlySet<number> | null;
+  readonly soloNoiseIndices?: NoiseSoloIndices;
 }
 
 /** Resolve solo/focus filters from the active curve target and isolation toggle. */
@@ -52,7 +53,7 @@ export function applyCurvePreviewLine(
   options: {
     readonly soloLine: number | null;
     readonly focusLine: number | null;
-    readonly soloNoiseIndices?: ReadonlySet<number> | null;
+    readonly soloNoiseIndices?: NoiseSoloIndices;
   },
 ): void {
   preview.soloLine = options.soloLine;

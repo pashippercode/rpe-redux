@@ -954,6 +954,7 @@ export default {
   "editorPanels.curvePreview.target.invalid": "Enter a valid target, e.g. 0, #0, #1-3, #all.",
   "editorPanels.curvePreview.target.mixed": "Choose either a judge line or noise areas, not both.",
   "editorPanels.curvePreview.target.noNoise": "This chart has no noise areas yet.",
+  "editorPanels.curvePreview.target.outOfRange": "Target index is out of range.",
   "editorPanels.curvePreview.target.unselectedNoise":
     "Select a target in Multi-line, or enter 0, #0, #0-3, or #all.",
   "editorPanels.curvePreview.target.multiLineUnsupported":
@@ -972,7 +973,11 @@ export default {
   "editorPanels.curvePreview.authoring.error.noiseTooManyEvents":
     "Too many events in one batch (maximum 16,000). Lower cut density or target fewer areas.",
   "editorPanels.curvePreview.authoring.error.locked":
-    "One or more target noise areas are locked by another collaborator.",
+    "One or more target objects are locked by another collaborator.",
+  "editorPanels.curvePreview.authoring.error.unsplittable":
+    "The range overlaps a Bezier, trajectory, or anchored event that cannot be trimmed. Adjust the range.",
+  "editorPanels.curvePreview.authoring.error.beatPrecision":
+    "The range is too finely subdivided for exact beat precision. Use a coarser cut density.",
   "editorPanels.curvePreview.authoring.error.valuesInvalid":
     "Curve coordinates contain non-finite or out-of-range values.",
   "editorPanels.curvePreview.equationModal.titleNoiseX": "Edit Noise x(t) (px)",

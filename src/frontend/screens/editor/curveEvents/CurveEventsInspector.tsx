@@ -25,9 +25,13 @@ import {
   useEditorRuntimeValue,
 } from "../workspace/runtime/composition/EditorRuntime.tsx";
 import { BeatField } from "../inspector/beat/BeatField.tsx";
-import { getLanguage, t, type MessageKey } from "../../../../i18n/index.ts";
+import { t, type MessageKey } from "../../../../i18n/index.ts";
 import { beatValue, nudgeBeat } from "../../../../core/global/chart/timing/beat.ts";
 import { formatNoiseAreaLabel } from "../../../../core/global/chart/noise/blockAreaTracks.ts";
+import {
+  resolveCurveTarget,
+  type ResolvedCurveTarget,
+} from "../../../../core/edit/events/curveTarget.ts";
 import { inspectNoiseCurveVisibility } from "../../../../core/edit/noise/noiseCurveCommit.ts";
 import {
   resolveBlockAreaIndex,
@@ -35,10 +39,10 @@ import {
 } from "../../../../core/edit/noise/blockAreaSelection.ts";
 import {
   editorLine,
+  editorMultiLineActive,
   editorMultiLineMode,
   editorMultiLineNoiseIndices,
   editorNoiseOptions,
-  editorNoiseTimelineActive,
 } from "../../../../core/edit/state/publishedValues.ts";
 import { errorMessage } from "../../../../core/utils/errors.ts";
 import { EquationEditor } from "./EquationEditor.tsx";
@@ -60,12 +64,7 @@ import {
   type CurveEditMode,
 } from "./store.ts";
 import { FooterActions, FooterBar } from "../../../../design/components/footer/FooterBar.tsx";
-import {
-  curveLocalizedText,
-  formatCurveAutoTargetLabel,
-  resolveCurveTarget,
-  type ResolvedCurveTarget,
-} from "./target.ts";
+import { formatCurveAutoTargetLabel } from "./target.ts";
 
 const MODE_OPTIONS = [
   { value: "draw", label: "editorPanels.curvePreview.mode.draw" },
@@ -79,35 +78,17 @@ const PRESET_CUSTOM = "__custom__";
 function targetInvalidMessage(target: Extract<ResolvedCurveTarget, { kind: "invalid" }>): string {
   switch (target.reason) {
     case "mixed":
-      return curveLocalizedText(
-        "editorPanels.curvePreview.target.mixed",
-        "Choose either a judge line or noise areas, not both.",
-        "判定线与噪域不能同时混选。",
-      );
+      return t("editorPanels.curvePreview.target.mixed");
     case "missingNoise":
-      return curveLocalizedText(
-        "editorPanels.curvePreview.target.noNoise",
-        "This chart has no native noise areas yet.",
-        "当前谱面还没有原生噪域。",
-      );
+      return t("editorPanels.curvePreview.target.noNoise");
+    case "outOfRange":
+      return t("editorPanels.curvePreview.target.outOfRange");
     case "multiLineUnsupported":
-      return curveLocalizedText(
-        "editorPanels.curvePreview.target.multiLineUnsupported",
-        "Judge-line curve generation writes one line at a time.",
-        "判定线曲线生成每次仅支持写入单条判定线。",
-      );
+      return t("editorPanels.curvePreview.target.multiLineUnsupported");
     case "unselectedNoise":
-      return curveLocalizedText(
-        "editorPanels.curvePreview.target.unselectedNoise",
-        "Select a target in Multi-line, or enter 0, #0, #0-3, or #all.",
-        "请在多线编辑中选择对象，或输入 0、#0、#0-3、#all。",
-      );
+      return t("editorPanels.curvePreview.target.unselectedNoise");
     default:
-      return curveLocalizedText(
-        "editorPanels.curvePreview.target.invalid",
-        "Enter a judge line (0) or noise target (#0, #1-3, #all).",
-        "请输入有效目标，如判定线 0 或噪域 #0、#1-3、#all。",
-      );
+      return t("editorPanels.curvePreview.target.invalid");
   }
 }
 
@@ -129,20 +110,20 @@ export function CurveEventsInspector() {
     editorNoiseOptions.get,
     editorNoiseOptions.get,
   );
-  const multiLineMode = useSyncExternalStore(
+  useSyncExternalStore(
     editorMultiLineMode.subscribe,
     editorMultiLineMode.get,
     editorMultiLineMode.get,
+  );
+  useSyncExternalStore(
+    editorMultiLineActive.subscribe,
+    editorMultiLineActive.get,
+    editorMultiLineActive.get,
   );
   const multiLineNoiseIndices = useSyncExternalStore(
     editorMultiLineNoiseIndices.subscribe,
     editorMultiLineNoiseIndices.get,
     editorMultiLineNoiseIndices.get,
-  );
-  const noiseTimelineActive = useSyncExternalStore(
-    editorNoiseTimelineActive.subscribe,
-    editorNoiseTimelineActive.get,
-    editorNoiseTimelineActive.get,
   );
   const activeNoiseKey = useSyncExternalStore(
     selectedBlockAreaId.subscribe,
@@ -165,43 +146,52 @@ export function CurveEventsInspector() {
   const cutDensityValue = Number(state.cutDensity);
   const fitToleranceValue = Number(state.fitPrecision);
   const chart = session?.chart;
+  const contentRevision = session?.contentRevision ?? 0;
+  const chartSnapshot = useMemo(
+    () => (chart ? { chart, revision: contentRevision } : null),
+    [chart, contentRevision],
+  );
   const parsedLine = Number(publishedLine);
   const activeLineIndex =
     Number.isInteger(parsedLine) && parsedLine >= 0 ? parsedLine : (session?.lineIndex ?? 0);
   const selectedNoiseIndex = useMemo(() => {
-    if (!chart) {
+    if (!chartSnapshot) {
       return null;
     }
-    const resolved = resolveBlockAreaIndex(chart, activeNoiseKey);
+    const resolved = resolveBlockAreaIndex(chartSnapshot.chart, activeNoiseKey);
     return resolved >= 0 ? resolved : null;
-  }, [activeNoiseKey, chart]);
+  }, [activeNoiseKey, chartSnapshot]);
 
-  const effectiveNoiseMode = noiseTimelineActive
-    ? multiLineMode === "noise"
-      ? "multi"
-      : "single"
-    : (session?.noiseMode ?? "none");
+  // `session.noiseMode` already accounts for multi-line enabled state and the
+  // active noise-area selection; the subscriptions above repaint when it changes.
+  const effectiveNoiseMode = session?.noiseMode ?? "none";
 
   const autoTarget = useMemo<ResolvedCurveTarget | null>(() => {
-    if (!chart) {
+    if (!chartSnapshot) {
       return null;
     }
     return resolveCurveTarget({
-      chart,
+      chart: chartSnapshot.chart,
       expression: "",
       activeLineIndex,
       noiseMode: effectiveNoiseMode,
       selectedNoiseIndex,
       multiLineNoiseIndices,
     });
-  }, [activeLineIndex, chart, effectiveNoiseMode, multiLineNoiseIndices, selectedNoiseIndex]);
+  }, [
+    activeLineIndex,
+    chartSnapshot,
+    effectiveNoiseMode,
+    multiLineNoiseIndices,
+    selectedNoiseIndex,
+  ]);
 
   const resolvedTarget = useMemo<ResolvedCurveTarget | null>(() => {
-    if (!chart) {
+    if (!chartSnapshot) {
       return null;
     }
     return resolveCurveTarget({
-      chart,
+      chart: chartSnapshot.chart,
       expression: state.targetExpression,
       activeLineIndex,
       noiseMode: effectiveNoiseMode,
@@ -210,7 +200,7 @@ export function CurveEventsInspector() {
     });
   }, [
     activeLineIndex,
-    chart,
+    chartSnapshot,
     effectiveNoiseMode,
     multiLineNoiseIndices,
     selectedNoiseIndex,
@@ -223,11 +213,11 @@ export function CurveEventsInspector() {
   const targetError = targetInvalid ? targetInvalidMessage(resolvedTarget) : "";
 
   const autoLabel = useMemo(() => {
-    if (!chart || !autoTarget) {
+    if (!chartSnapshot || !autoTarget) {
       return "";
     }
-    return formatCurveAutoTargetLabel(chart, autoTarget);
-  }, [autoTarget, chart]);
+    return formatCurveAutoTargetLabel(chartSnapshot.chart, autoTarget);
+  }, [autoTarget, chartSnapshot]);
 
   const presetValue = useMemo(() => {
     const trimmed = state.targetExpression.trim();
@@ -251,20 +241,20 @@ export function CurveEventsInspector() {
   }, [activeLineIndex, noiseOptions, state.targetExpression]);
 
   const noiseVisibility = useMemo(() => {
-    if (!chart || resolvedTarget?.kind !== "noise") {
+    if (!chartSnapshot || resolvedTarget?.kind !== "noise") {
       return null;
     }
     return inspectNoiseCurveVisibility(
-      chart,
+      chartSnapshot.chart,
       resolvedTarget.areaIndices,
       state.startBeat,
       state.endBeat,
     );
-  }, [chart, resolvedTarget, state.endBeat, state.startBeat]);
+  }, [chartSnapshot, resolvedTarget, state.endBeat, state.startBeat]);
 
   const noiseDryRun = useMemo(() => {
     if (
-      !chart ||
+      !chartSnapshot ||
       resolvedTarget?.kind !== "noise" ||
       !activeComponent ||
       activeComponents.length !== 1 ||
@@ -276,7 +266,7 @@ export function CurveEventsInspector() {
     ) {
       return null;
     }
-    return previewNoiseCurvePlan(chart, {
+    return previewNoiseCurvePlan(chartSnapshot.chart, {
       component: activeComponent,
       targets: resolvedTarget.areaIndices,
       startBeat: state.startBeat,
@@ -289,7 +279,7 @@ export function CurveEventsInspector() {
   }, [
     activeComponent,
     activeComponents.length,
-    chart,
+    chartSnapshot,
     cutDensityValue,
     division,
     equationInvalid,
@@ -301,40 +291,39 @@ export function CurveEventsInspector() {
     state.tEasing,
   ]);
 
-  // Single compact read-only diagnostic line (strictly no quick-activate button).
-  const noiseRangeNotice = useMemo(() => {
+  // Read-only diagnostics shown below the range fields; warnings never hide each other.
+  const noiseRangeNotices = useMemo(() => {
+    const notices: string[] = [];
     if (!noiseVisibility) {
-      return "";
+      return notices;
+    }
+    if (noiseDryRun?.ok && noiseDryRun.softEventWarning) {
+      notices.push(
+        t("editorPanels.curvePreview.noise.softEventWarning", {
+          count: noiseDryRun.totalEvents,
+          areas: noiseDryRun.targetIndices.length,
+        }),
+      );
     }
     if (noiseVisibility.outsideLifetimeAreas.length > 0) {
-      return curveLocalizedText(
-        "editorPanels.curvePreview.noise.visibilityOutsideLifetime",
-        "Range extends outside the display lifetime of {count} noise area(s).",
-        "区间超出 {count} 个噪域的显示范围。",
-        { count: noiseVisibility.outsideLifetimeAreas.length },
+      notices.push(
+        t("editorPanels.curvePreview.noise.visibilityOutsideLifetime", {
+          count: noiseVisibility.outsideLifetimeAreas.length,
+        }),
       );
     }
     if (noiseVisibility.inactiveSpanAreas.length > 0) {
-      return curveLocalizedText(
-        "editorPanels.curvePreview.noise.visibilityInactive",
-        "{count} noise area(s) have no active interval in this range.",
-        "{count} 个噪域在该区间未激活。",
-        { count: noiseVisibility.inactiveSpanAreas.length },
+      notices.push(
+        t("editorPanels.curvePreview.noise.visibilityInactive", {
+          count: noiseVisibility.inactiveSpanAreas.length,
+        }),
       );
     }
-    if (noiseDryRun?.ok && noiseDryRun.softEventWarning) {
-      return curveLocalizedText(
-        "editorPanels.curvePreview.noise.softEventWarning",
-        "Will generate {count} events across {areas} noise areas.",
-        "将在 {areas} 个噪域上共生成 {count} 条事件。",
-        { count: noiseDryRun.totalEvents, areas: noiseDryRun.targetIndices.length },
-      );
-    }
-    return "";
+    return notices;
   }, [noiseDryRun, noiseVisibility]);
 
   const targetSummary = useMemo(() => {
-    if (!chart || !resolvedTarget) {
+    if (!chartSnapshot || !resolvedTarget) {
       return "";
     }
     if (resolvedTarget.kind === "invalid") {
@@ -343,26 +332,17 @@ export function CurveEventsInspector() {
     if (resolvedTarget.kind === "noise") {
       if (resolvedTarget.areaIndices.length === 1) {
         const idx = resolvedTarget.areaIndices[0];
-        const fallback = getLanguage() === "zh" ? "噪域" : "Noise";
-        const label = formatNoiseAreaLabel(chart.blockAreaList?.[idx], idx, {
-          fallbackName: fallback,
+        const label = formatNoiseAreaLabel(chartSnapshot.chart.blockAreaList?.[idx], idx, {
+          fallbackName: t("editorPanels.noiseArea.groupTitle"),
         });
-        return curveLocalizedText(
-          "editorPanels.curvePreview.target.noiseSingleSummary",
-          "{label} · X / Y",
-          "{label} · X / Y",
-          { label },
-        );
+        return t("editorPanels.curvePreview.target.noiseSingleSummary", { label });
       }
-      return curveLocalizedText(
-        "editorPanels.curvePreview.target.noiseSummary",
-        "{count} noise areas · X / Y",
-        "{count} 个噪域 · X / Y",
-        { count: resolvedTarget.areaIndices.length },
-      );
+      return t("editorPanels.curvePreview.target.noiseSummary", {
+        count: resolvedTarget.areaIndices.length,
+      });
     }
     return "";
-  }, [chart, resolvedTarget, targetError]);
+  }, [chartSnapshot, resolvedTarget, targetError]);
 
   const generateIncomplete =
     activeComponents.length !== 1 ||
@@ -513,19 +493,13 @@ export function CurveEventsInspector() {
           tEasing: state.tEasing,
           fit: state.fitEnabled,
           fitTolerance,
-          label: curveLocalizedText(
-            "editorPanels.curvePreview.noise.commitGenerate",
-            "Generate noise curve events",
-            "生成噪域曲线事件",
-          ),
+          label: t("editorPanels.curvePreview.noise.commitGenerate"),
         });
         updateCurvePreview({
-          status: curveLocalizedText(
-            "editorPanels.curvePreview.noise.generated",
-            "Generated {count} noise curve events across {areas} area(s).",
-            "已为 {areas} 个噪域生成共 {count} 个曲线事件。",
-            { count: result.count, areas: result.areaCount },
-          ),
+          status: t("editorPanels.curvePreview.noise.generated", {
+            count: result.count,
+            areas: result.areaCount,
+          }),
         });
         return;
       }
@@ -550,6 +524,8 @@ export function CurveEventsInspector() {
         "curve.range.invalid": "editorPanels.curvePreview.authoring.error.range",
         "curve.range.negative": "editorPanels.curvePreview.authoring.error.range",
         "curve.range.occupied": "editorPanels.curvePreview.authoring.error.occupied",
+        "curve.range.unsplittable": "editorPanels.curvePreview.authoring.error.unsplittable",
+        "curve.range.tooPrecise": "editorPanels.curvePreview.authoring.error.beatPrecision",
         "curve.layer.invalid": "editorPanels.curvePreview.authoring.error.layer",
         "curve.line.missing": "editorPanels.curvePreview.authoring.error.line",
         "curve.readonly": "editorPanels.curvePreview.authoring.error.readonly",
@@ -557,42 +533,24 @@ export function CurveEventsInspector() {
         "curve.cut.invalid": "editorPanels.curvePreview.cutInvalid",
         "curve.cut.tooFine": "editorPanels.curvePreview.cutTooFine",
         "curve.fit.invalid": "editorPanels.curvePreview.fitInvalid",
+        "curve.noise.empty": "editorPanels.curvePreview.authoring.error.noiseMissing",
+        "curve.noise.missing": "editorPanels.curvePreview.authoring.error.noiseMissing",
+        "curve.noise.tooManyEvents": "editorPanels.curvePreview.authoring.error.noiseTooManyEvents",
+        "curve.locked": "editorPanels.curvePreview.authoring.error.locked",
+        "curve.values.invalid": "editorPanels.curvePreview.authoring.error.valuesInvalid",
       };
-      const localized = keys[message]
-        ? t(keys[message])
-        : message === "curve.noise.empty" || message === "curve.noise.missing"
-          ? curveLocalizedText(
-              "editorPanels.curvePreview.authoring.error.noiseMissing",
-              "Target noise area not found.",
-              "未找到目标噪域。",
-            )
-          : message === "curve.noise.tooManyEvents"
-            ? curveLocalizedText(
-                "editorPanels.curvePreview.authoring.error.noiseTooManyEvents",
-                "Too many events in one batch (maximum 16,000). Lower cut density or target fewer areas.",
-                "单次批量事件超过上限（最多 16,000 条），请降低切割密度或减少目标噪域。",
-              )
-            : message === "curve.locked"
-              ? curveLocalizedText(
-                  "editorPanels.curvePreview.authoring.error.locked",
-                  "One or more target noise areas are locked by another collaborator.",
-                  "目标噪域正被协作成员锁定，无法写入。",
-                )
-              : message === "curve.values.invalid"
-                ? curveLocalizedText(
-                    "editorPanels.curvePreview.authoring.error.valuesInvalid",
-                    "Curve coordinates contain non-finite or out-of-range values.",
-                    "曲线坐标包含无效或超出范围的数值。",
-                  )
-                : message;
+      const localized = keys[message] ? t(keys[message]) : message;
       const controls =
-        message === "curve.range.invalid" || message === "curve.range.negative"
+        message === "curve.range.invalid" ||
+        message === "curve.range.negative" ||
+        message === "curve.range.unsplittable"
           ? controlsFor(
               '[data-inspector-field="curveStartBeat"] input',
               '[data-inspector-field="curveEndBeat"] input',
             )
           : message === "curve.cut.invalid" ||
               message === "curve.cut.tooFine" ||
+              message === "curve.range.tooPrecise" ||
               message === "curve.noise.tooManyEvents"
             ? controlsFor(".curve-cut-density")
             : message === "curve.fit.invalid"
@@ -604,7 +562,7 @@ export function CurveEventsInspector() {
     }
   };
 
-  const fallbackNoiseWord = getLanguage() === "zh" ? "噪域" : "Noise";
+  const fallbackNoiseWord = t("editorPanels.noiseArea.groupTitle");
 
   return (
     <>
@@ -633,7 +591,7 @@ export function CurveEventsInspector() {
           <FieldRow
             layout="inline"
             density="compact"
-            label={curveLocalizedText("editorPanels.curvePreview.target.label", "Target", "目标")}
+            label={t("editorPanels.curvePreview.target.label")}
             control={(id) => (
               <div className="curve-target-control">
                 <Input
@@ -644,17 +602,8 @@ export function CurveEventsInspector() {
                   aria-invalid={targetExplicitInvalid || undefined}
                   placeholder={
                     autoLabel
-                      ? curveLocalizedText(
-                          "editorPanels.curvePreview.target.placeholder",
-                          "Auto ({current})",
-                          "自动 ({current})",
-                          { current: autoLabel },
-                        )
-                      : curveLocalizedText(
-                          "editorPanels.curvePreview.target.placeholderEmpty",
-                          "0, #0, #1-3",
-                          "0、#0、#1-3",
-                        )
+                      ? t("editorPanels.curvePreview.target.placeholder", { current: autoLabel })
+                      : t("editorPanels.curvePreview.target.placeholderEmpty")
                   }
                   onChange={(event) =>
                     updateCurvePreview({ targetExpression: event.currentTarget.value })
@@ -662,37 +611,18 @@ export function CurveEventsInspector() {
                 />
                 <Select
                   className="curve-target-preset"
-                  aria-label={curveLocalizedText(
-                    "editorPanels.curvePreview.target.presetAria",
-                    "Choose target preset",
-                    "快捷选择目标",
-                  )}
+                  aria-label={t("editorPanels.curvePreview.target.presetAria")}
                   value={presetValue}
                   onChange={(event) => applyTargetPreset(event.currentTarget.value)}
                 >
                   <option value={PRESET_AUTO}>
-                    {curveLocalizedText(
-                      "editorPanels.curvePreview.target.autoOption",
-                      "Auto",
-                      "自动",
-                    )}
+                    {t("editorPanels.curvePreview.target.autoOption")}
                   </option>
                   <option value={`line:${activeLineIndex}`}>
-                    {curveLocalizedText(
-                      "editorPanels.curvePreview.target.lineOption",
-                      "Line {index}",
-                      "判定线 {index}",
-                      { index: activeLineIndex },
-                    )}
+                    {t("editorPanels.curvePreview.target.lineOption", { index: activeLineIndex })}
                   </option>
                   {noiseOptions.length > 0 && (
-                    <option value="#all">
-                      {curveLocalizedText(
-                        "editorPanels.curvePreview.target.noiseAll",
-                        "All noise areas (#all)",
-                        "全部噪域 (#all)",
-                      )}
-                    </option>
+                    <option value="#all">{t("editorPanels.curvePreview.target.noiseAll")}</option>
                   )}
                   {noiseOptions.map((option) => (
                     <option key={option.key} value={`#${option.index}`}>
@@ -754,11 +684,11 @@ export function CurveEventsInspector() {
               />
             )}
           />
-          {noiseRangeNotice ? (
-            <p className="hint curve-noise-notice" role="note">
-              {noiseRangeNotice}
+          {noiseRangeNotices.map((notice, index) => (
+            <p key={`${index}:${notice}`} className="hint curve-noise-notice" role="note">
+              {notice}
             </p>
-          ) : null}
+          ))}
         </section>
         {state.editMode === "draw" ? (
           <section className="curve-inspector-section">
@@ -999,11 +929,7 @@ export function CurveEventsInspector() {
             density="compact"
             label={
               isNoiseTarget
-                ? curveLocalizedText(
-                    "editorPanels.curvePreview.previewNoiseOnly",
-                    "Show target noise areas only",
-                    "只显示目标噪域",
-                  )
+                ? t("editorPanels.curvePreview.previewNoiseOnly")
                 : t("editorPanels.curvePreview.previewLineOnly")
             }
             reset={
@@ -1011,11 +937,7 @@ export function CurveEventsInspector() {
                 field="preview-line-only"
                 label={
                   isNoiseTarget
-                    ? curveLocalizedText(
-                        "editorPanels.curvePreview.previewNoiseOnly",
-                        "Show target noise areas only",
-                        "只显示目标噪域",
-                      )
+                    ? t("editorPanels.curvePreview.previewNoiseOnly")
                     : t("editorPanels.curvePreview.previewLineOnly")
                 }
                 dirty={state.previewLineOnly !== CURVE_PREVIEW_RESET_DEFAULTS.previewLineOnly}

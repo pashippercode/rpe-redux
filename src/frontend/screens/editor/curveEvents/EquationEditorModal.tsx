@@ -11,7 +11,6 @@ import { Modal } from "../../../../design/components/modal/Modal.tsx";
 import { t } from "../../../../i18n/index.ts";
 import { EquationEditor } from "./EquationEditor.tsx";
 import { COMMON_EQUATION_FUNCTIONS, EQUATION_VARIABLES } from "./equationSyntax.ts";
-import { curveLocalizedText } from "./target.ts";
 
 export type EquationAxis = "x" | "y";
 
@@ -77,16 +76,8 @@ export function EquationEditorModal({
   const modalLabel =
     targetKind === "noise"
       ? axis === "x"
-        ? curveLocalizedText(
-            "editorPanels.curvePreview.equationModal.titleNoiseX",
-            "Edit Noise x(t) (px)",
-            "编辑噪域位置 x(t) (px)",
-          )
-        : curveLocalizedText(
-            "editorPanels.curvePreview.equationModal.titleNoiseY",
-            "Edit Noise y(t) (px)",
-            "编辑噪域位置 y(t) (px)",
-          )
+        ? t("editorPanels.curvePreview.equationModal.titleNoiseX")
+        : t("editorPanels.curvePreview.equationModal.titleNoiseY")
       : t(
           axis === "x"
             ? "editorPanels.curvePreview.equationModal.titleX"

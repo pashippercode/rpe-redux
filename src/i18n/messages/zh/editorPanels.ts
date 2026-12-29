@@ -883,6 +883,7 @@ export default {
   "editorPanels.curvePreview.target.invalid": "请输入有效目标，如 0、#0、#1-3、#all。",
   "editorPanels.curvePreview.target.mixed": "判定线与噪域不能同时混选。",
   "editorPanels.curvePreview.target.noNoise": "当前谱面没有噪域。",
+  "editorPanels.curvePreview.target.outOfRange": "目标索引超出范围。",
   "editorPanels.curvePreview.target.unselectedNoise":
     "请在多线编辑中选择对象，或输入 0、#0、#0-3、#all。",
   "editorPanels.curvePreview.target.multiLineUnsupported":
@@ -898,7 +899,11 @@ export default {
   "editorPanels.curvePreview.authoring.error.noiseMissing": "未找到目标噪域。",
   "editorPanels.curvePreview.authoring.error.noiseTooManyEvents":
     "单次批量事件超过上限（最多 16,000 条），请降低切割密度或减少目标噪域。",
-  "editorPanels.curvePreview.authoring.error.locked": "目标噪域正被协作成员锁定，无法写入。",
+  "editorPanels.curvePreview.authoring.error.locked": "目标对象正被协作成员锁定，无法写入。",
+  "editorPanels.curvePreview.authoring.error.unsplittable":
+    "该区间与无法安全裁剪的贝塞尔、轨迹或锚定事件重叠，请调整区间。",
+  "editorPanels.curvePreview.authoring.error.beatPrecision":
+    "区间切分过细，无法保持精确拍点。请降低切割密度。",
   "editorPanels.curvePreview.authoring.error.valuesInvalid": "曲线坐标包含无效或超出范围的数值。",
   "editorPanels.curvePreview.equationModal.titleNoiseX": "编辑噪域位置 x(t) (px)",
   "editorPanels.curvePreview.equationModal.titleNoiseY": "编辑噪域位置 y(t) (px)",
