@@ -22,6 +22,7 @@ import { Button } from "../../../../../design/components/button/Button.tsx";
 import { IconButton } from "../../../../../design/components/button/IconButton.tsx";
 import { EmptyState } from "../../../../../design/components/empty-state/EmptyState.tsx";
 import { FieldRow } from "../../../../../design/components/field/FieldRow.tsx";
+import { FooterActions, FooterBar } from "../../../../../design/components/footer/FooterBar.tsx";
 import { Icon } from "../../../../../design/components/icon/Icon.tsx";
 import { Input } from "../../../../../design/components/input/Input.tsx";
 import { SearchField } from "../../../../../design/components/input/SearchField.tsx";
@@ -549,7 +550,7 @@ export function ExtensionScriptList({
           />
         </div>
       )}
-      <div className="redux-script-tree-footer redux-footer-bar redux-footer-bar-compact">
+      <FooterBar variant="compact" className="redux-script-tree-footer">
         <Button
           type="button"
           variant="solid"
@@ -562,7 +563,7 @@ export function ExtensionScriptList({
             {t("workspace.scripts.studio.library.newScript")}
           </span>
         </Button>
-        <div className="redux-script-tree-footer-actions redux-footer-actions">
+        <FooterActions className="redux-script-tree-footer-actions">
           <Button
             type="button"
             variant="outlined"
@@ -574,8 +575,8 @@ export function ExtensionScriptList({
               {t("workspace.scripts.studio.library.newFolder")}
             </span>
           </Button>
-        </div>
-      </div>
+        </FooterActions>
+      </FooterBar>
       <ScriptTreeCreatePrompt
         prompt={createPrompt}
         incomplete={createPromptIncomplete}
