@@ -198,6 +198,10 @@ function collectBlockAreaBeats(area: BlockArea, beats: Beat[]): void {
         beats.push(event.startTime);
         foundDetailed = true;
       }
+      if (isBeat(event?.endTime) && beatValue(event.endTime) < SENTINEL_INFINITE_BEAT) {
+        beats.push(event.endTime);
+        foundDetailed = true;
+      }
     }
   }
   if (!foundDetailed) {

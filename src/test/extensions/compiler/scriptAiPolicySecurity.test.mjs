@@ -841,6 +841,10 @@ test("preview diff reports 4-number noise stats + warnings, skips [1000000,0,1] 
   assert.equal(planSummary.changed, true);
   assert.equal(planSummary.blockAreas?.added, 1);
   assert.ok(planSummary.sampleBeats.every((beat) => beatValue(beat) < 1_000_000));
+  assert.ok(
+    planSummary.sampleBeats.some((beat) => beatValue(beat) === 6),
+    "block-area preview samples the transform event end boundary",
+  );
 
   // Bounded intermediate frame cap: >40 mutations produce at most 32 intermediate frames
   const loopRun = executeSteps(session, [
