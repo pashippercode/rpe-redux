@@ -5,6 +5,7 @@
  * Canvas preparation and grid-part selection live here; beat math comes from
  * `core` and projection from the viewport.
  */
+/* eslint-disable max-lines -- grid drawing owns the shared timeline grid pass, including noise multi-line projection. */
 import { multiLineTimelineArea } from "../../../../../../core/edit/session/session.ts";
 import type { TimelineGridReceiver } from "./timelineReceiver.ts";
 import type { TimelineArea } from "../../../../../../core/edit/timeline/types.ts";

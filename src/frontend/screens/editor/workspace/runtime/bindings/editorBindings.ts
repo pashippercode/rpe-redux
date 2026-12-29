@@ -453,6 +453,7 @@ export function bindEditorInteractions(groups: EditorBindingDependencies) {
       applyDisplaySettings: () => settingsBindings.applySettings(),
       persist: deps.persistEditor,
       invalidate: deps.invalidate,
+      cancelTimelinePlacement: () => deps.timeline.cancelPlacement(),
       getSession: deps.getSession,
       setRealtimePreviewEnabled,
     }),

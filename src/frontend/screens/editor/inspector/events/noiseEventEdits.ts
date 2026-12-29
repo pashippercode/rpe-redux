@@ -202,6 +202,40 @@ export function noiseTrackDisplayLabel(
   }
 }
 
+/** Commit a copy-on-write update over the areas that own selected noise items. */
+function commitSelectedNoiseAreas(
+  session: EditorSession,
+  label: string,
+  updateArea: (area: BlockArea, areaIndex: number) => BlockArea | null,
+): boolean {
+  const areas = session.chart.blockAreaList;
+  if (!Array.isArray(areas) || areas.length === 0) {
+    return false;
+  }
+  let changed = false;
+  const affectedIds: ChartObjectId[] = [];
+  const nextAreas: BlockArea[] = areas.map((area, areaIndex) => {
+    const next = updateArea(area, areaIndex);
+    if (!next || next === area) {
+      return area;
+    }
+    changed = true;
+    if (isChartObjectId(area.id)) {
+      affectedIds.push(area.id);
+    }
+    return next;
+  });
+  if (!changed) {
+    return false;
+  }
+  return session.commitChart(
+    label,
+    { ...session.chart, blockAreaList: nextAreas },
+    session.selectionState(),
+    affectedIds.length ? { affectedObjectIds: affectedIds } : {},
+  );
+}
+
 /**
  * Applies a transform to every selected noise transform event in one undo commit.
  *
@@ -214,10 +248,6 @@ export function commitNoiseSelectedEvents(
   label: string,
   transform: (event: BlockAreaEvent, item: SelectedNoiseEventItem) => BlockAreaEvent,
 ): boolean {
-  const areas = session.chart.blockAreaList;
-  if (!Array.isArray(areas) || areas.length === 0) {
-    return false;
-  }
   const eventItems = resolveSelectedNoiseItems(session).filter(
     (item): item is SelectedNoiseEventItem => item.kind === "event",
   );
@@ -238,13 +268,10 @@ export function commitNoiseSelectedEvents(
     }
     list.push(item);
   }
-
-  let changed = false;
-  const affectedIds: ChartObjectId[] = [];
-  const nextAreas: BlockArea[] = areas.map((area, areaIndex) => {
+  return commitSelectedNoiseAreas(session, label, (area, areaIndex) => {
     const byTrack = byArea.get(areaIndex);
     if (!byTrack) {
-      return area;
+      return null;
     }
     let nextArea: BlockArea = { ...area };
     let areaChanged = false;
@@ -272,25 +299,8 @@ export function commitNoiseSelectedEvents(
         areaChanged = true;
       }
     }
-    if (!areaChanged) {
-      return area;
-    }
-    changed = true;
-    if (isChartObjectId(area.id)) {
-      affectedIds.push(area.id);
-    }
-    return nextArea;
+    return areaChanged ? nextArea : null;
   });
-
-  if (!changed) {
-    return false;
-  }
-  return session.commitChart(
-    label,
-    { ...session.chart, blockAreaList: nextAreas },
-    session.selectionState(),
-    affectedIds.length ? { affectedObjectIds: affectedIds } : {},
-  );
 }
 
 /**
@@ -304,10 +314,6 @@ export function commitNoiseSelectedIntervals(
   label: string,
   transform: (interval: BlockAreaInterval, item: SelectedNoiseIntervalItem) => BlockAreaInterval,
 ): boolean {
-  const areas = session.chart.blockAreaList;
-  if (!Array.isArray(areas) || areas.length === 0) {
-    return false;
-  }
   const intervalItems = resolveSelectedNoiseItems(session).filter(
     (item): item is SelectedNoiseIntervalItem => item.kind === "active",
   );
@@ -323,13 +329,10 @@ export function commitNoiseSelectedIntervals(
     }
     list.push(item);
   }
-
-  let changed = false;
-  const affectedIds: ChartObjectId[] = [];
-  const nextAreas: BlockArea[] = areas.map((area, areaIndex) => {
+  return commitSelectedNoiseAreas(session, label, (area, areaIndex) => {
     const items = byArea.get(areaIndex);
     if (!items || !Array.isArray(area.activeIntervals)) {
-      return area;
+      return null;
     }
     let nextIntervals: BlockAreaInterval[] | null = null;
     for (const item of items) {
@@ -346,24 +349,10 @@ export function commitNoiseSelectedIntervals(
       nextIntervals[item.intervalIndex] = next;
     }
     if (!nextIntervals) {
-      return area;
-    }
-    changed = true;
-    if (isChartObjectId(area.id)) {
-      affectedIds.push(area.id);
+      return null;
     }
     return { ...area, activeIntervals: nextIntervals };
   });
-
-  if (!changed) {
-    return false;
-  }
-  return session.commitChart(
-    label,
-    { ...session.chart, blockAreaList: nextAreas },
-    session.selectionState(),
-    affectedIds.length ? { affectedObjectIds: affectedIds } : {},
-  );
 }
 
 /**

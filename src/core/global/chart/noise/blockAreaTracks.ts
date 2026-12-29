@@ -179,9 +179,10 @@ export function defaultNoiseTrackValue(
       continue;
     }
     if (bestStart === null || compareBeats(candidate.startTime, bestStart) >= 0) {
-      if (typeof candidate.end === "number" && Number.isFinite(candidate.end)) {
+      const evaluated = evaluateEventAtBeat(candidate, beat);
+      if (evaluated !== null) {
         bestStart = candidate.startTime;
-        bestValue = candidate.end;
+        bestValue = evaluated.value;
       }
     }
   }

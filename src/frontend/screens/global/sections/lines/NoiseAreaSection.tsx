@@ -2,11 +2,9 @@
  * Noise-area group rendered inside the judge-line tree.
  *
  * Presents authored `chart.blockAreaList` entries as a collapsible folder on
- * the same visual grid as judge-line folders, with row duplicate/delete actions
- * and a low-frequency playback status indicator sampled from `NoiseAreaRuntime`
- * when the group is expanded.
+ * the same visual grid as judge-line folders, with row duplicate/delete actions.
  */
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import type { Chart } from "../../../../../core/global/chart/chart.ts";
 import {
   isBlockAreaInverted,
@@ -16,11 +14,6 @@ import {
   formatNoiseAreaLabel,
   noiseAreaSwatchHex,
 } from "../../../../../core/global/chart/noise/blockAreaTracks.ts";
-import {
-  NoiseAreaRuntime,
-  type NoiseAreaSample,
-} from "../../../../../core/global/chart/noise/noiseRuntime.ts";
-import { TempoMap } from "../../../../../core/global/chart/timing/tempo.ts";
 import type { EditorSession } from "../../../../../core/edit/session/session.ts";
 import { blockAreaSelectionKey } from "../../../../../core/edit/noise/blockAreaSelection.ts";
 import {
@@ -32,19 +25,7 @@ import { IconButton } from "../../../../../design/components/button/IconButton.t
 import { EmptyState } from "../../../../../design/components/empty-state/EmptyState.tsx";
 import { ListRow } from "../../../../../design/components/list/ListRow.tsx";
 import { TreeFolder } from "../../../../../design/patterns/tree/TreeFolder.tsx";
-import { getLanguage, t, type MessageKey } from "../../../../../i18n/index.ts";
-import { useEditorRuntime } from "../../../editor/workspace/runtime/composition/EditorRuntime.tsx";
-
-type NoiseAreaState = NoiseAreaSample["state"];
-
-const STATUS_LABEL_KEYS: Record<NoiseAreaState, MessageKey> = {
-  active: "editorPanels.noiseArea.status.active",
-  ready: "editorPanels.noiseArea.status.ready",
-  disabled: "editorPanels.noiseArea.status.disabled",
-  hidden: "editorPanels.noiseArea.status.hidden",
-};
-
-const STATUS_POLL_INTERVAL_MS = 150;
+import { getLanguage, t } from "../../../../../i18n/index.ts";
 
 /** Props supplied by the judge-line tree host for the noise-area group. */
 export interface NoiseAreaSectionProps {
@@ -57,31 +38,7 @@ export interface NoiseAreaSectionProps {
   onNotify(message: string, kind?: string): void;
 }
 
-/** Sample current playback states across compiled area runtimes. */
-function sampleAreaStates(
-  runtimes: readonly NoiseAreaRuntime[],
-  seconds: number,
-): NoiseAreaState[] {
-  return runtimes.map((areaRuntime) => areaRuntime.sampleInto(seconds).state);
-}
-
-/** True when two sampled state arrays contain the same states in order. */
-function areStatesEqual(
-  left: readonly NoiseAreaState[],
-  right: readonly NoiseAreaState[],
-): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/** Collapsible noise-area group with live playback status dots and row actions. */
+/** Collapsible noise-area group with row duplicate/delete actions. */
 export function NoiseAreaSection({
   session,
   chart,
@@ -91,44 +48,10 @@ export function NoiseAreaSection({
   onSelectArea,
   onNotify,
 }: NoiseAreaSectionProps): React.JSX.Element {
-  const runtime = useEditorRuntime();
   const areas = useMemo<readonly BlockArea[]>(
     () => chart.blockAreaList ?? [],
     [chart.blockAreaList],
   );
-
-  // Skip compiling runtimes while collapsed or empty to avoid unnecessary work.
-  const runtimes = useMemo<NoiseAreaRuntime[]>(() => {
-    if (folded || areas.length === 0) {
-      return [];
-    }
-    try {
-      const tempo = new TempoMap(chart.BPMList);
-      return areas.map((area) => new NoiseAreaRuntime(area, tempo));
-    } catch {
-      return [];
-    }
-  }, [folded, areas, chart.BPMList]);
-
-  const [states, setStates] = useState<readonly NoiseAreaState[]>(() =>
-    sampleAreaStates(runtimes, runtime?.providers.playback.chartSeconds() ?? 0),
-  );
-
-  useEffect(() => {
-    const sampleNow = () => {
-      const seconds = runtime?.providers.playback.chartSeconds() ?? 0;
-      const next = sampleAreaStates(runtimes, seconds);
-      setStates((previous) => (areStatesEqual(previous, next) ? previous : next));
-    };
-    sampleNow();
-    if (folded || runtimes.length === 0 || !runtime) {
-      return;
-    }
-    const timer = window.setInterval(sampleNow, STATUS_POLL_INTERVAL_MS);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [folded, runtimes, runtime]);
 
   const handleDuplicate = (areaKey: string) => {
     const result = duplicateBlockArea(session, areaKey, {
@@ -201,8 +124,6 @@ export function NoiseAreaSection({
             fallbackName: fallbackNoiseName,
             includeIndex: false,
           });
-          const state: NoiseAreaState = states[index] ?? "disabled";
-          const statusLabel = t(STATUS_LABEL_KEYS[state]);
           return (
             <ListRow
               key={key}
@@ -235,12 +156,6 @@ export function NoiseAreaSection({
               {isBlockAreaInverted(area) && (
                 <span className="noise-area-badge">{t("editorPanels.noiseArea.invertBadge")}</span>
               )}
-              <span
-                className="noise-status-dot"
-                data-state={state}
-                title={statusLabel}
-                aria-label={statusLabel}
-              />
               <span className="noise-row-actions">
                 <IconButton
                   icon="copy"

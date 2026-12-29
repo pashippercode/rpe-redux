@@ -15,26 +15,11 @@ import { rootShaderEventCounts } from "../../../core/global/chart/shader/shaderE
 import type { Chart, JudgeLine } from "../../../core/global/chart/chart.ts";
 import type { ChartDocument } from "../../../core/global/chart/streaming/chartDocument.ts";
 import type { EditorSession } from "../../../core/edit/session/session.ts";
-import { getLanguage, t, tRaw } from "../../../i18n/index.ts";
+import { getLanguage, t, type MessageKey } from "../../../i18n/index.ts";
 import type { ChartInfoItem, ChartInfoRow } from "./ChartInfoView.tsx";
 
-const STATUS_BAR_NOISE_AREAS_KEY = "chrome.statusBar.noiseAreas";
-const STATUS_BAR_NOISE_EVENTS_KEY = "chrome.statusBar.noiseEvents";
-
-/** Resolve a pending status-bar i18n key, falling back to bilingual copy until catalog merge. */
-function formatNoiseStatusLabel(
-  key: string,
-  count: number,
-  fallbackEn: string,
-  fallbackZh: string,
-): string {
-  const translated = tRaw(key, { count });
-  if (translated !== key) {
-    return translated;
-  }
-  const template = getLanguage() === "zh" ? fallbackZh : fallbackEn;
-  return template.replace("{count}", String(count));
-}
+const STATUS_BAR_NOISE_AREAS_KEY = "chrome.statusBar.noiseAreas" satisfies MessageKey;
+const STATUS_BAR_NOISE_EVENTS_KEY = "chrome.statusBar.noiseEvents" satisfies MessageKey;
 
 /** The fixed clock text emitted by `EditorEditClock.format()`. */
 const EDIT_CLOCK_PATTERN = /^(\d+) h, (\d+) m, (\d+) s$/u;
@@ -195,7 +180,6 @@ export class EditorChartInfoPresenter {
         this.noiseAreaEvents[index] = count;
         this.totalNoiseEvents += count;
       }
-      this.totalEvents += this.totalNoiseEvents;
     }
     const inNoiseView = session.noiseMode !== undefined && session.noiseMode !== "none";
     let items: ChartInfoItem[];
@@ -210,21 +194,11 @@ export class EditorChartInfoPresenter {
       items = [
         {
           key: "noiseAreas",
-          text: formatNoiseStatusLabel(
-            STATUS_BAR_NOISE_AREAS_KEY,
-            this.totalNoiseAreas,
-            "Noise areas: {count}",
-            "噪域：{count}",
-          ),
+          text: t(STATUS_BAR_NOISE_AREAS_KEY, { count: this.totalNoiseAreas }),
         },
         {
           key: "noiseEvents",
-          text: formatNoiseStatusLabel(
-            STATUS_BAR_NOISE_EVENTS_KEY,
-            activeNoiseEvents,
-            "Noise events: {count}",
-            "噪域事件：{count}",
-          ),
+          text: t(STATUS_BAR_NOISE_EVENTS_KEY, { count: activeNoiseEvents }),
         },
         { key: "lines", text: t("chrome.statusBar.lines", { count: this.totalLines }) },
         { key: "totalNotes", text: t("chrome.statusBar.totalNotes", { count: this.totalNotes }) },

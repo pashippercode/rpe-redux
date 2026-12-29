@@ -785,7 +785,7 @@ export function formatCombinedExpression(options: CombinedExpressionFormatOption
       if (noiseCount > 1) {
         noiseSegment = `${noiseBase}${gap}(${activeNoise})`;
       }
-    } else if (emitEmpty && (noiseCount > 1 || activeNoise === null)) {
+    } else if (emitEmpty && noiseCount > 1) {
       noiseSegment = `${noiseBase}${gap}()`;
     }
   }

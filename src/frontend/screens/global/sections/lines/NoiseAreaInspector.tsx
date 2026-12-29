@@ -23,6 +23,7 @@ import type { EditorSession } from "../../../../../core/edit/session/session.ts"
 import {
   deleteBlockArea,
   duplicateBlockArea,
+  translateBlockArea,
   updateBlockAreaProps,
 } from "../../../../../core/edit/noise/blockAreaEdits.ts";
 import { openNoiseTransform } from "../../../../../core/edit/noise/noiseTransformSession.ts";
@@ -443,9 +444,23 @@ export function NoiseAreaInspector({
       notify(t("editorPanels.noiseArea.invalidSize"), "warning");
       return false;
     }
+    if (field === "posX" || field === "posY") {
+      const deltaX = field === "posX" ? rounded - bounds.centerX : 0;
+      const deltaY = field === "posY" ? rounded - bounds.centerY : 0;
+      if (deltaX === 0 && deltaY === 0) {
+        return true;
+      }
+      const result = translateBlockArea(session, areaKey, deltaX, deltaY, {
+        label: undoUpdateLabel,
+      });
+      if (!result.ok && result.error) {
+        notify(result.error, "warning");
+      }
+      return result.ok;
+    }
 
-    const nextX = field === "posX" ? rounded : centerX;
-    const nextY = field === "posY" ? rounded : centerY;
+    const nextX = centerX;
+    const nextY = centerY;
     const nextW = field === "width" ? rounded : width;
     const nextH = field === "height" ? rounded : height;
     if (nextX === centerX && nextY === centerY && nextW === width && nextH === height) {

@@ -392,7 +392,11 @@ export class TimelineViewport {
 
   /** BPM factor of the currently selected line. */
   get factor(): number {
-    const line = this.getSession().chart.judgeLineList?.[this.getSession().lineIndex];
+    const session = this.getSession();
+    if (session.focus === "events" && session.noiseMode !== "none") {
+      return 1;
+    }
+    const line = session.chart.judgeLineList?.[session.lineIndex];
     const factor = Number(line?.bpmfactor ?? 1);
     return Number.isFinite(factor) && factor > 0 ? factor : 1;
   }
@@ -424,9 +428,9 @@ export class TimelineViewport {
       if (canvas.clientHeight <= 0 || canvas.clientWidth <= 0) {
         continue;
       }
-      // Noise multi-line shares the global BPM grid (factor = 1) and does not
-      // map panels through judge-line targets.
-      if (session.isMultiLineNoise) {
+      // Native noise areas use the global BPM grid (factor = 1), including
+      // single-area noise editing, and do not map panels through judge lines.
+      if (session.focus === "events" && session.noiseMode !== "none" && area === "events") {
         const beat = minimumTimelineBeatAtTop(
           this.tempo,
           canvas.clientHeight,

@@ -72,9 +72,9 @@ These pointer meanings are registered in **Settings → Shortcuts**. A plain lef
 | Stick events to the next / previous event | `G` / `B` |
 | Toggle hook state for selected events | `F` |
 | Open multi-line editing | `J` |
-| Switch multi-line notes / events | `K` |
+| Switch multi-line notes / events / noise areas | `K` |
 
-`Z`/`X` step between lines when nothing is selected and nudge the selection when something is selected. Multi-line shortcuts apply while the editor workspace has an open document.
+`Z`/`X` step between lines when nothing is selected and nudge the selection when something is selected. Multi-line shortcuts apply while the editor workspace has an open document. When a chart has native noise areas, `K` also cycles through the noise-area timeline; the same field accepts `#0`, `#1-3(1)`, `#all`, and combined expressions such as `1-3(1) #2-4()` alongside judge-line selections. In the noise timeline, `Q`/`R` and the digit keys complete two-step placement of active intervals or transform events.
 
 `G` and `B` stick the selected events' values to their neighbour on the same track: `G` writes the next event's start value into the selected event's end, and `B` writes the previous event's end value into its start. `G` is RPE's stick key, and the event inspector's stick button runs the same forward command. An event without a neighbour in that direction is skipped, and so is a shader event, whose two values are shader parameters. A hooked event keeps both values equal, and sticking a run of selected events chains through the value the previous event just took. Moving a selection in time is the arrow pair.
 

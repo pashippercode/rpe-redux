@@ -244,7 +244,7 @@ export const editorNoiseOptions = defineValue<readonly EditorNoiseOption[]>({
   initial: [],
 });
 
-/** Optional `#` noise-area index filter used by multi-line noise mode (empty shows all). */
+/** Optional `#` noise-area index filter; an empty filter falls back to the active selection. */
 export const editorMultiLineNoiseIndices = defineValue<readonly number[]>({
   id: "editor.multiLineNoiseIndices",
   initial: [],

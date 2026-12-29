@@ -249,6 +249,8 @@ test("defaultNoiseTrackValue, mergeBlockAreaTrackEvents, formatNoiseAreaLabel, a
   nativeArea.scaleYEvents = [makeTrackEvent([0, 0, 1], [2, 0, 1], 1, 2.5)];
   assert.equal(defaultNoiseTrackValue(nativeArea, "scaleXEvents", [0, 0, 1]), 1);
   assert.equal(defaultNoiseTrackValue(nativeArea, "scaleYEvents", [3, 0, 1]), 2.5);
+  nativeArea.moveXEvents = [makeTrackEvent([0, 0, 1], [8, 0, 1], 0, 200)];
+  assert.equal(defaultNoiseTrackValue(nativeArea, "moveXEvents", [4, 0, 1]), 100);
 
   // Append and replaceTrack modes.
   const baseEvent = makeTrackEvent([0, 0, 1], [4, 0, 1], 0, 100, {

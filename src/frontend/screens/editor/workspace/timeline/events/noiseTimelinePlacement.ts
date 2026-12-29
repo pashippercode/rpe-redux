@@ -15,6 +15,7 @@ import {
   type Beat,
 } from "../../../../../../core/global/chart/timing/beat.ts";
 import { createChartObjectId } from "../../../../../../core/global/chart/identity.ts";
+import { defaultNoiseTrackValue } from "../../../../../../core/global/chart/noise/blockAreaTracks.ts";
 import type {
   BlockArea,
   BlockAreaEvent,
@@ -34,11 +35,12 @@ import {
 } from "../../../../../../core/edit/session/session.ts";
 import { t } from "../../../../../../i18n/index.ts";
 import {
-  isUnitSizeNoiseArea,
   resolveNoisePlacementTarget,
   type NoiseDragPreviewState,
   type NoisePendingPlacement,
 } from "./noiseMultiLineDrawing.ts";
+
+export { defaultNoiseTrackValue };
 
 /** Zero beat triple used as the lower clamp bound for noise edits. */
 export const ZERO_BEAT: Beat = [0, 0, 1];
@@ -69,35 +71,6 @@ export interface NoisePlacementHost {
     readonly division: number;
     eventBeatAtTriple(vertical: number, type: string): Beat;
   };
-}
-
-/** Default endpoint value for a newly inserted noise transform event. */
-export function defaultNoiseTrackValue(
-  area: BlockArea,
-  track: BlockAreaEventTrackName,
-  beat: Beat,
-): number {
-  const events = Array.isArray(area[track]) ? area[track] : [];
-  let bestStart: Beat | null = null;
-  let bestValue: number | null = null;
-  for (const candidate of events) {
-    if (!candidate || compareBeats(candidate.startTime, beat) > 0) {
-      continue;
-    }
-    if (bestStart === null || compareBeats(candidate.startTime, bestStart) >= 0) {
-      if (typeof candidate.end === "number" && Number.isFinite(candidate.end)) {
-        bestStart = candidate.startTime;
-        bestValue = candidate.end;
-      }
-    }
-  }
-  if (bestValue !== null) {
-    return bestValue;
-  }
-  if (track === "scaleXEvents" || track === "scaleYEvents") {
-    return isUnitSizeNoiseArea(area) ? 300 : 1;
-  }
-  return 0;
 }
 
 /** Shift a start/end beat pair while keeping `startTime >= 0` and `endTime >= startTime`. */

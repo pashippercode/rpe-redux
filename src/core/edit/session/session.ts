@@ -77,6 +77,7 @@ import {
 } from "../../global/chart/noise/blockArea.ts";
 import {
   blockAreaSelectionKey,
+  clearBlockAreaSelection,
   getSelectedBlockArea,
   resolveBlockAreaIndex,
   selectBlockArea,
@@ -214,6 +215,22 @@ function selectionAffectedBySameLineEdit(
     }
   }
   return false;
+}
+
+/** Whether a chart edit can invalidate an index-based noise selection or filter. */
+function noiseSelectionAffectedByEdit(
+  source: Chart,
+  target: Chart,
+  state: SelectionState,
+): boolean {
+  if (source.blockAreaList === target.blockAreaList) {
+    return false;
+  }
+  return Boolean(
+    state.multiLineNoiseIndices?.length ||
+    state.multiLineNoiseTokens?.length ||
+    state.noiseSelection?.length,
+  );
 }
 
 /** Builds a request id for a local entry committed while a room is active. */
@@ -803,7 +820,9 @@ export class EditorSession extends EventTarget {
     const tokens = lines === normalized.lines ? normalized.tokens : tokensFromLines(lines);
     this.multiLineTokens = tokens;
     this.multiLineIndices = lines;
-    this.multiLineEnabled = lines.length > 1;
+    if (this.multiLineMode !== "noise") {
+      this.multiLineEnabled = lines.length > 1;
+    }
     if (options.persist !== false) {
       this.persistMultiLineSelection(tokens, lines, groups);
     }
@@ -830,8 +849,13 @@ export class EditorSession extends EventTarget {
   }
   /** Enables or hides multi-line editing without discarding its line list. */
   setMultiLineEnabled(enabled = true, mode: MultiLineMode = this.multiLineMode): void {
+    const nextMode = normalizeMultiLineMode(mode);
     this.multiLineEnabled = Boolean(enabled);
-    this.multiLineMode = normalizeMultiLineMode(mode);
+    this.multiLineMode = nextMode;
+    if (!this.multiLineEnabled || nextMode !== "noise") {
+      this.noiseSelection.clear();
+      clearBlockAreaSelection();
+    }
     if (this.multiLineEnabled && this.multiLineMode !== "noise" && !this.multiLineIndices.length) {
       this.multiLineIndices = [this.lineIndex];
       this.multiLineTokens = tokensFromLines(this.multiLineIndices);
@@ -854,7 +878,12 @@ export class EditorSession extends EventTarget {
   }
   /** Selects whether multi-line editing targets notes, judge-line events, or noise areas. */
   setMultiLineMode(mode: MultiLineMode): void {
-    this.multiLineMode = normalizeMultiLineMode(mode);
+    const nextMode = normalizeMultiLineMode(mode);
+    this.multiLineMode = nextMode;
+    if (nextMode !== "noise") {
+      this.noiseSelection.clear();
+      clearBlockAreaSelection();
+    }
     this.normalizeMultiLine();
     // Multi-line editing shows one field at a time, so the visible field is the
     // one being edited. Focus follows it; otherwise the inspector keeps routing
@@ -867,7 +896,8 @@ export class EditorSession extends EventTarget {
   /**
    * Updates the optional `#` noise-area filter used by multi-line noise mode.
    *
-   * An empty list removes the filter so every authored noise area is rendered.
+   * An empty list removes the filter; the timeline then falls back to the
+   * currently selected noise area, or shows no panels when none is selected.
    * Passing `enable: true` immediately enters multi-line noise editing.
    */
   setMultiLineNoiseIndices(
@@ -1325,8 +1355,12 @@ export class EditorSession extends EventTarget {
       !options.afterSelection &&
       sameSelection(currentSelection, before.beforeSelection) &&
       selectionAffectedBySameLineEdit(this.chart, before.chart, currentSelection);
+    const noiseNeedsRemap =
+      !options.afterSelection &&
+      sameSelection(currentSelection, before.beforeSelection) &&
+      noiseSelectionAffectedByEdit(this.chart, before.chart, currentSelection);
     const remappedSelection =
-      lineCountChanged || sameLineNeedsRemap
+      lineCountChanged || sameLineNeedsRemap || noiseNeedsRemap
         ? remapSelection(this.chart, before.chart, currentSelection)
         : null;
     const afterSelection = options.afterSelection ?? remappedSelection ?? currentSelection;

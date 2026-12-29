@@ -169,6 +169,7 @@ export interface EditorViewControlRuntime {
   applyDisplaySettings(): void;
   persist(): void;
   invalidate(): void;
+  cancelTimelinePlacement(): void;
   getSession(): EditorSession;
   /** Writes `editor.realtimePreviewEnabled`; applying it is the editor's subscription. */
   setRealtimePreviewEnabled(enabled: boolean): void;
@@ -506,6 +507,7 @@ export function createEditorViewControls(
     if (!session.openNoiseTimeline(target, options)) {
       return false;
     }
+    runtime.cancelTimelinePlacement();
     cancelPreviewOnlyHold();
     previewOnly.set(false);
     displayValues.showEvents.set(true);
@@ -526,6 +528,7 @@ export function createEditorViewControls(
     options: { tokens?: readonly MultiLineNoiseToken[]; enable?: boolean } = {},
   ): void {
     const session = runtime.getSession();
+    runtime.cancelTimelinePlacement();
     session.setMultiLineNoiseIndices(indices, options);
     if (options.enable === true) {
       cancelPreviewOnlyHold();

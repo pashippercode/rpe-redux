@@ -199,11 +199,8 @@ export function commitAreaReplacement(
 }
 
 /** Resolve the fallback start beat for a newly added interval. */
-function resolveCurrentBeat(session: EditorSession, options?: AddActiveIntervalOptions): Beat {
-  const candidate =
-    options?.currentBeat !== undefined
-      ? options.currentBeat
-      : (session as { readonly beat?: unknown }).beat;
+function resolveCurrentBeat(options?: AddActiveIntervalOptions): Beat {
+  const candidate = options?.currentBeat;
   if (typeof candidate === "number" && Number.isFinite(candidate)) {
     return normalizeBeat(fromNumber(Math.max(0, candidate)));
   }
@@ -242,7 +239,7 @@ export function addActiveInterval(
     }
     startTime = parsed;
   } else {
-    const currentBeat = resolveCurrentBeat(session, options);
+    const currentBeat = resolveCurrentBeat(options);
     const appear = parseNonNegativeBeat(located.area.appearTime) ?? beatCopy(ZERO_BEAT);
     startTime = maxBeat(appear, currentBeat);
   }

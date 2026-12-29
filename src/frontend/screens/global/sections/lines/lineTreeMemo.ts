@@ -1,5 +1,6 @@
 /** Compares the structural inputs that can change the judge-line tree. */
 import type { Chart } from "../../../../../core/global/chart/chart.ts";
+import { isBlockAreaInverted } from "../../../../../core/global/chart/noise/blockArea.ts";
 import { lineGroupLabels, lineNameLabel } from "../../../editor/workspace/lineLabels.ts";
 import type { EditorSession } from "../../../../../core/edit/session/session.ts";
 import type { GlobalView } from "../../globalView.ts";
@@ -57,7 +58,7 @@ function sameTreeChart(previous: Chart, next: Chart): boolean {
         area === candidate ||
         (String(area.id ?? index) === String(candidate?.id ?? index) &&
           area.Name === candidate?.Name &&
-          area.isInvert === candidate?.isInvert &&
+          isBlockAreaInverted(area) === isBlockAreaInverted(candidate) &&
           area.color === candidate?.color &&
           (area.activeIntervals?.length ?? 0) === (candidate?.activeIntervals?.length ?? 0))
       );

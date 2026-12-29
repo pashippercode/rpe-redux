@@ -422,7 +422,11 @@ export async function runEditorKeyboardAction(
     } else if (action === "editor.curve.quickPick") {
       handled = timeline.quickPickAtCursor();
     } else if (action === "edit.delete") {
-      if (session.noiseSelection.size > 0 && session.deleteNoiseSelection()) {
+      if (
+        session.noiseMode !== "none" &&
+        session.noiseSelection.size > 0 &&
+        session.deleteNoiseSelection()
+      ) {
         // Noise timeline deletion committed in one undo step.
       } else {
         deps.deleteSelection();

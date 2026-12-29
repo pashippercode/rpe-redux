@@ -16,9 +16,10 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type {
-  BlockArea,
-  BlockAreaPoint,
+import {
+  isBlockAreaInverted,
+  type BlockArea,
+  type BlockAreaPoint,
 } from "../../../../../../core/global/chart/noise/blockArea.ts";
 import { toBeat } from "../../../../../../core/global/chart/timing/beat.ts";
 import { TempoMap } from "../../../../../../core/global/chart/timing/tempo.ts";
@@ -275,6 +276,7 @@ export function NoiseTransformOverlay() {
       }
       if (
         event.code === "Space" &&
+        !event.defaultPrevented &&
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey &&
@@ -362,7 +364,7 @@ export function NoiseTransformOverlay() {
         key: blockAreaSelectionKey(area, index),
         label: area.Name?.trim() || t("editorPanels.noiseTransform.unnamed", { index: index + 1 }),
         swatchCss: formatNoiseSwatchCss(area.color),
-        isInvert: area.isInvert === true,
+        isInvert: isBlockAreaInverted(area),
       })),
     [blockAreas, t],
   );
@@ -436,7 +438,7 @@ export function NoiseTransformOverlay() {
     : (baseSample?.corners ?? null);
 
   const areaState = baseSample?.state ?? "disabled";
-  const areaInvert = baseSample?.invert ?? activeArea.isInvert === true;
+  const areaInvert = baseSample?.invert ?? isBlockAreaInverted(activeArea);
   const swatchCss = formatNoiseSwatchCss(activeArea.color);
   const overlayStyle = swatchCss
     ? ({ "--noise-area-swatch": swatchCss } as CSSProperties)
@@ -568,6 +570,7 @@ export function NoiseTransformOverlay() {
     if (current.mode === "transform") {
       const result = commitActiveNoiseTransformDrag(runtime.session, {
         mode: noiseTransformSession.get().commitMode,
+        rotationAspect: frameRef.current?.rotationAspect ?? 1,
       });
       if (result.changed) {
         runtime.timeline.changed();

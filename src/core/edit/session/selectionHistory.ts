@@ -21,7 +21,12 @@ import {
   type MultiLineMode,
   type SelectionMode,
 } from "./session.ts";
-import { tokensFromLines, type LineSelectionToken } from "../state/lineSelectionTokens.ts";
+import {
+  tokensFromLines,
+  tokensFromNoiseIndices,
+  type LineSelectionToken,
+  type NoiseSelectionToken,
+} from "../state/lineSelectionTokens.ts";
 
 /** Everything a commit captures around a change so undo can restore it. */
 export interface SelectionState {
@@ -44,6 +49,8 @@ export interface SelectionState {
   multiLineTokens?: LineSelectionToken[];
   /** Optional `#` noise-area index filter used in multi-line noise mode. */
   multiLineNoiseIndices?: number[];
+  /** Authored `#` noise-area expression behind `multiLineNoiseIndices`. */
+  multiLineNoiseTokens?: NoiseSelectionToken[];
   /** Selected active intervals and transform events in the noise timeline. */
   noiseSelection?: string[];
 }
@@ -78,6 +85,9 @@ export function selectionState(session: EditorSession): SelectionState {
     multiLineTokens: (session.multiLineTokens ?? []).map((token) => ({ ...token })),
     ...(session.multiLineNoiseIndices?.length
       ? { multiLineNoiseIndices: [...session.multiLineNoiseIndices] }
+      : {}),
+    ...(session.multiLineNoiseTokens?.length
+      ? { multiLineNoiseTokens: session.multiLineNoiseTokens.map((token) => ({ ...token })) }
       : {}),
     ...(session.noiseSelection?.size ? { noiseSelection: [...session.noiseSelection].sort() } : {}),
   };
@@ -170,6 +180,8 @@ export function sameSelection(left: SelectionState, right: SelectionState | unde
       JSON.stringify(right.multiEventSelection ?? []) &&
     JSON.stringify(left.multiLineNoiseIndices ?? []) ===
       JSON.stringify(right.multiLineNoiseIndices ?? []) &&
+    JSON.stringify(left.multiLineNoiseTokens ?? []) ===
+      JSON.stringify(right.multiLineNoiseTokens ?? []) &&
     sameIndices(left.noiseSelection ?? [], right.noiseSelection ?? []) &&
     sameIndices(left.selection, right.selection) &&
     sameIndices(left.eventSelection, right.eventSelection),
@@ -250,6 +262,48 @@ function remapBlockAreaIndex(source: Chart, target: Chart, sourceIndex: number):
     !sourceSet.has(targetAreas[sourceIndex])
     ? sourceIndex
     : null;
+}
+
+/**
+ * Map authored noise-selection tokens onto a revised `blockAreaList`.
+ *
+ * An unchanged run keeps its authored range/step spelling. When an area is
+ * inserted, removed, or reordered, surviving members are emitted as compact
+ * tokens so no token can address a different area.
+ */
+function remapNoiseSelectionTokens(
+  source: Chart,
+  target: Chart,
+  tokens: readonly NoiseSelectionToken[],
+): NoiseSelectionToken[] {
+  return tokens.flatMap((token): NoiseSelectionToken[] => {
+    if (token.kind === "noiseAll") {
+      return [{ ...token }];
+    }
+    if (token.kind === "noise") {
+      const mapped = remapBlockAreaIndex(source, target, token.index);
+      return mapped === null ? [] : [{ kind: "noise", index: mapped }];
+    }
+    const start = Math.min(token.start, token.end);
+    const end = Math.max(token.start, token.end);
+    const step = Math.max(1, Math.floor(token.step));
+    const original: number[] = [];
+    const mapped: number[] = [];
+    for (let index = start; index <= end; index += step) {
+      original.push(index);
+      const targetIndex = remapBlockAreaIndex(source, target, index);
+      if (targetIndex !== null) {
+        mapped.push(targetIndex);
+      }
+    }
+    if (
+      mapped.length === original.length &&
+      mapped.every((value, index) => value === original[index])
+    ) {
+      return [{ ...token }];
+    }
+    return tokensFromNoiseIndices(mapped);
+  });
 }
 
 /** True when two active intervals share the exact same `(startTime, endTime)` beat span. */
@@ -471,6 +525,9 @@ export function remapSelection(
       multiLineNoiseIndices.push(targetAreaIndex);
     }
   }
+  const multiLineNoiseTokens = state.multiLineNoiseTokens
+    ? remapNoiseSelectionTokens(source, target, state.multiLineNoiseTokens)
+    : undefined;
   const noiseSelectionSet = new Set<string>();
   const activeIntervalsByArea = new Map<
     number,
@@ -533,6 +590,11 @@ export function remapSelection(
     next.multiLineNoiseIndices = multiLineNoiseIndices;
   } else {
     delete next.multiLineNoiseIndices;
+  }
+  if (multiLineNoiseTokens?.length) {
+    next.multiLineNoiseTokens = multiLineNoiseTokens;
+  } else {
+    delete next.multiLineNoiseTokens;
   }
   if (noiseSelection.length > 0) {
     next.noiseSelection = noiseSelection;
@@ -601,6 +663,7 @@ export function restoreSelection(session: EditorSession, state: SelectionState):
   ];
   session.multiLineIndices = [...(state.multiLineIndices ?? [])];
   session.multiLineNoiseIndices = [...(state.multiLineNoiseIndices ?? [])];
+  session.multiLineNoiseTokens = (state.multiLineNoiseTokens ?? []).map((token) => ({ ...token }));
   const areas = session.chart.blockAreaList ?? [];
   session.noiseSelection = new Set(
     (state.noiseSelection ?? []).filter((key) => {

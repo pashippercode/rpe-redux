@@ -420,6 +420,27 @@ test("formatCombinedExpression covers judge-line, noise-area, and combined forms
   );
   assert.equal(
     formatCombinedExpression({
+      noiseTokens: [noise(0)],
+      noiseIndices: [0],
+      activeNoise: null,
+      showEmptyNoiseAnnotation: true,
+    }),
+    "#0",
+  );
+  assert.equal(
+    formatCombinedExpression({
+      lineTokens: [range(1, 3)],
+      lines: [1, 2, 3],
+      activeLine: 1,
+      noiseTokens: [noise(0)],
+      noiseIndices: [0],
+      activeNoise: null,
+      showEmptyNoiseAnnotation: true,
+    }),
+    "1-3(1) #0",
+  );
+  assert.equal(
+    formatCombinedExpression({
       noiseTokens: [noiseRange(2, 4)],
       noiseIndices: [2, 3, 4],
       activeNoise: null,

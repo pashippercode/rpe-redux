@@ -270,7 +270,10 @@ export function parseLineSelectionInput(
       }
       return true;
     }
-    if (parsed.isNoise || owner === "noise") {
+    if (owner === "line" && parsed.isNoise) {
+      return false;
+    }
+    if (owner === "noise" || parsed.isNoise) {
       if (!availableNoise.length) {
         return false;
       }

@@ -15,7 +15,6 @@ import { Icon } from "../../../../../design/components/icon/Icon.tsx";
 import { t } from "../../../../../i18n/index.ts";
 import { readTimelineNoteMarqueeColors } from "../../../editor/canvas/palette.ts";
 import { FooterActions, FooterBar } from "../../../../../design/components/footer/FooterBar.tsx";
-import { FooterActions, FooterBar } from "../../../../../design/components/footer/FooterBar.tsx";
 
 interface LineTreeFooterProps {
   deleteEnabled: boolean;

@@ -12,6 +12,7 @@ import { bakeNoiseLine } from "../../global/chart/noise/bakeNoiseLine.ts";
 import {
   BLOCK_AREA_EVENT_TRACKS,
   type BlockArea,
+  type BlockAreaEvent,
   type BlockAreaInterval,
   type BlockAreaPoint,
 } from "../../global/chart/noise/blockArea.ts";
@@ -342,6 +343,7 @@ export function updateBlockAreaProps(
   }
   if (Object.hasOwn(patch, "isInvert") && patch.isInvert !== undefined) {
     next.isInvert = Boolean(patch.isInvert);
+    delete next.isSubtract;
   }
   if (Object.hasOwn(patch, "bottomLeft") && patch.bottomLeft !== undefined) {
     if (!isValidPoint(patch.bottomLeft)) {
@@ -386,6 +388,104 @@ export function updateBlockAreaProps(
     return failBlockAreaMutation("invalid_time_range", located.index, areaId);
   }
   return commitAreaReplacement(session, located, next, options.label ?? "Update noise area");
+}
+
+/** Shift one move channel's numeric endpoint values by a world-space delta. */
+function shiftMoveTrack(
+  events: readonly BlockAreaEvent[] | undefined,
+  delta: number,
+): BlockAreaEvent[] | undefined {
+  if (!Array.isArray(events)) {
+    return undefined;
+  }
+  return events.map((event) => {
+    const next = { ...event };
+    if (typeof next.start === "number") {
+      next.start += delta;
+    }
+    if (typeof next.end === "number") {
+      next.end += delta;
+    }
+    return next;
+  });
+}
+
+/** Shift explicit transform anchors with the base rectangle. */
+function shiftTransformAnchors(
+  events: readonly BlockAreaEvent[] | undefined,
+  deltaX: number,
+  deltaY: number,
+): BlockAreaEvent[] | undefined {
+  if (!Array.isArray(events)) {
+    return undefined;
+  }
+  return events.map((event) =>
+    isValidPoint(event.anchor)
+      ? {
+          ...event,
+          anchor: {
+            x: event.anchor.x + deltaX,
+            y: event.anchor.y + deltaY,
+          },
+        }
+      : { ...event },
+  );
+}
+
+/**
+ * Translate a native noise area's base rectangle, move tracks, and explicit
+ * transform anchors by the same chart-space delta in one undo step.
+ *
+ * This keeps the Inspector's position fields effective when move events exist,
+ * while preserving relative motion, easing, and anchored scale/rotate pivots.
+ */
+export function translateBlockArea(
+  session: EditorSession,
+  target: BlockAreaTarget,
+  deltaX: number,
+  deltaY: number,
+  options: BlockAreaEditLabelOptions = {},
+): BlockAreaMutationResult {
+  const located = locateBlockArea(session, target);
+  if (!located) {
+    return failBlockAreaMutation("not_found");
+  }
+  const areaId = located.area.id ?? null;
+  if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+    return failBlockAreaMutation("invalid_translation", located.index, areaId);
+  }
+  if (deltaX === 0 && deltaY === 0) {
+    return { ok: true, index: located.index, id: areaId, area: located.area };
+  }
+  if (!isValidPoint(located.area.bottomLeft) || !isValidPoint(located.area.topRight)) {
+    return failBlockAreaMutation("invalid_point", located.index, areaId);
+  }
+  const next: BlockArea = {
+    ...located.area,
+    bottomLeft: {
+      x: located.area.bottomLeft.x + deltaX,
+      y: located.area.bottomLeft.y + deltaY,
+    },
+    topRight: {
+      x: located.area.topRight.x + deltaX,
+      y: located.area.topRight.y + deltaY,
+    },
+  };
+  const moveX = shiftMoveTrack(located.area.moveXEvents, deltaX);
+  const moveY = shiftMoveTrack(located.area.moveYEvents, deltaY);
+  if (moveX) {
+    next.moveXEvents = moveX;
+  }
+  if (moveY) {
+    next.moveYEvents = moveY;
+  }
+  for (const track of ["rotateEvents", "scaleXEvents", "scaleYEvents"] as const) {
+    const shifted = shiftTransformAnchors(located.area[track], deltaX, deltaY);
+    if (shifted) {
+      next[track] = shifted;
+    }
+  }
+  return commitAreaReplacement(session, located, next, options.label ?? "Move noise area");
 }
 
 /**

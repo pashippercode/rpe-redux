@@ -8,6 +8,7 @@
  */
 import { Fragment, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { IconButton } from "../../../../../../design/components/button/IconButton.tsx";
+import { clamp } from "../../../../../../core/utils/numbers.ts";
 import { useTranslation } from "../../../../../../i18n/react.ts";
 
 type SwatchStyle = CSSProperties & { "--noise-area-swatch"?: string };
@@ -32,17 +33,6 @@ export interface NoiseStageScrubProps {
   readonly playing: boolean;
   readonly onSeekBeat: (beat: number) => void;
   readonly onTogglePlayback: () => void;
-}
-
-/** Clamp a numeric value into the closed range `[min, max]`. */
-function clamp(value: number, min: number, max: number): number {
-  if (value < min) {
-    return min;
-  }
-  if (value > max) {
-    return max;
-  }
-  return value;
 }
 
 /** Map a beat position onto `[0, 1]` inside `[minBeat, maxBeat]`. */

@@ -14,6 +14,7 @@ import {
   type BlockAreaEvent,
   type BlockAreaEventTrackName,
 } from "../../global/chart/noise/blockArea.ts";
+import { NoiseAreaRuntime } from "../../global/chart/noise/noiseRuntime.ts";
 import {
   beatCopy,
   beatValue,
@@ -37,6 +38,8 @@ export interface CommitNoiseTransformInput {
   readonly originPose?: NoiseTransformPose;
   readonly mode: NoiseTransformCommitMode;
   readonly changedTracks?: readonly BlockAreaEventTrackName[];
+  /** Chart-space rotation aspect used by the active preview; defaults to 1. */
+  readonly rotationAspect?: number;
   readonly label?: string;
 }
 
@@ -132,6 +135,26 @@ function findActiveEventIndex(events: readonly BlockAreaEvent[], beat: Beat): nu
   return activeIndex;
 }
 
+/** Keep the previous segment's endpoint aligned with an edited boundary value. */
+function alignPreviousEndpoint(
+  events: BlockAreaEvent[],
+  index: number,
+  beat: Beat,
+  targetValue: number,
+): boolean {
+  const previous = index > 0 ? events[index - 1] : undefined;
+  if (
+    !previous ||
+    compareBeats(previous.endTime, beat) !== 0 ||
+    typeof previous.end !== "number" ||
+    Math.abs(previous.end - targetValue) <= VALUE_EPSILON
+  ) {
+    return false;
+  }
+  events[index - 1] = { ...previous, end: targetValue };
+  return true;
+}
+
 /** Sample the fallback value of a track when no event is active at `beat`. */
 function trackFallback(trackName: BlockAreaEventTrackName, area: BlockArea): number {
   if (trackName === "moveXEvents") {
@@ -183,10 +206,14 @@ function applyCurrentSegmentEdit(
   const startNum = Number(current.start);
   const endNum = Number(current.end);
   if (startNum === endNum) {
-    if (Math.abs(startNum - targetValue) <= VALUE_EPSILON) {
+    const currentChanged = Math.abs(startNum - targetValue) > VALUE_EPSILON;
+    const previousChanged = alignPreviousEndpoint(nextEvents, activeIndex, beat, targetValue);
+    if (!currentChanged && !previousChanged) {
       return null;
     }
-    nextEvents[activeIndex] = { ...current, start: targetValue, end: targetValue };
+    if (currentChanged) {
+      nextEvents[activeIndex] = { ...current, start: targetValue, end: targetValue };
+    }
     return nextEvents;
   }
   if (compareBeats(beat, current.endTime) >= 0) {
@@ -197,10 +224,14 @@ function applyCurrentSegmentEdit(
     return nextEvents;
   }
   if (compareBeats(beat, current.startTime) === 0) {
-    if (Math.abs(startNum - targetValue) <= VALUE_EPSILON) {
+    const currentChanged = Math.abs(startNum - targetValue) > VALUE_EPSILON;
+    const previousChanged = alignPreviousEndpoint(nextEvents, activeIndex, beat, targetValue);
+    if (!currentChanged && !previousChanged) {
       return null;
     }
-    nextEvents[activeIndex] = { ...current, start: targetValue };
+    if (currentChanged) {
+      nextEvents[activeIndex] = { ...current, start: targetValue };
+    }
     return nextEvents;
   }
   const sampled = sampleEventAtBeat(current, beat, tempo);
@@ -236,15 +267,18 @@ function applyKeyframeEdit(
     const endNum = Number(current.end);
     const isFlatOrZero =
       startNum === endNum || compareBeats(current.startTime, current.endTime) === 0;
-    if (
-      Math.abs(startNum - targetValue) <= VALUE_EPSILON &&
-      (!isFlatOrZero || Math.abs(endNum - targetValue) <= VALUE_EPSILON)
-    ) {
+    const startChanged = Math.abs(startNum - targetValue) > VALUE_EPSILON;
+    const endChanged = isFlatOrZero && Math.abs(endNum - targetValue) > VALUE_EPSILON;
+    const currentChanged = startChanged || endChanged;
+    const previousChanged = alignPreviousEndpoint(nextEvents, exactIndex, beat, targetValue);
+    if (!currentChanged && !previousChanged) {
       return null;
     }
-    nextEvents[exactIndex] = isFlatOrZero
-      ? { ...current, start: targetValue, end: targetValue }
-      : { ...current, start: targetValue };
+    if (currentChanged) {
+      nextEvents[exactIndex] = isFlatOrZero
+        ? { ...current, start: targetValue, end: targetValue }
+        : { ...current, start: targetValue };
+    }
     return nextEvents;
   }
 
@@ -345,6 +379,56 @@ export function commitNoiseTransform(
     return { ok: true, changed: false, index };
   }
 
+  // Anchored/chained scale and rotation events pivot around their authored
+  // anchors rather than the visual centroid. Correct the translation tracks
+  // after those values change so the committed runtime pose matches the
+  // stage preview at the drag beat.
+  if (tempo) {
+    try {
+      const sample = new NoiseAreaRuntime(nextArea, tempo, input.rotationAspect ?? 1).sample(
+        tempo.seconds(beat),
+      );
+      let centroidX = 0;
+      let centroidY = 0;
+      for (const point of sample.points) {
+        centroidX += point.x;
+        centroidY += point.y;
+      }
+      const count = Math.max(1, sample.points.length);
+      centroidX /= count;
+      centroidY /= count;
+      const targetX = input.pose.x + input.pose.anchorOffsetX;
+      const targetY = input.pose.y + input.pose.anchorOffsetY;
+      const corrections: readonly [BlockAreaEventTrackName, number][] = [
+        ["moveXEvents", targetX - centroidX],
+        ["moveYEvents", targetY - centroidY],
+      ];
+      for (const [trackName, delta] of corrections) {
+        if (Math.abs(delta) <= VALUE_EPSILON) {
+          continue;
+        }
+        const existingEvents = sortedTrackCopy(nextArea[trackName]);
+        const currentValue = sampleTrackAtBeat(existingEvents, trackName, nextArea, beat, tempo);
+        const targetValue = currentValue + delta;
+        const updatedTrack =
+          input.mode === "keyframe"
+            ? applyKeyframeEdit(existingEvents, beat, targetValue, nextArea.disappearTime)
+            : applyCurrentSegmentEdit(
+                existingEvents,
+                beat,
+                targetValue,
+                nextArea.disappearTime,
+                tempo,
+              );
+        if (updatedTrack) {
+          nextArea[trackName] = updatedTrack;
+        }
+      }
+    } catch {
+      // Malformed legacy tracks remain editable through the direct raw values.
+    }
+  }
+
   const nextAreas = [...areas];
   nextAreas[index] = nextArea;
   const label = input.label ?? t("editorPanels.noiseTransform.dockLabel");
@@ -358,7 +442,11 @@ export function commitNoiseTransform(
 /** Finalize the active transient drag draft and commit it in one undo step. */
 export function commitActiveNoiseTransformDrag(
   session: EditorSession,
-  options?: { readonly label?: string; readonly mode?: NoiseTransformCommitMode },
+  options?: {
+    readonly label?: string;
+    readonly mode?: NoiseTransformCommitMode;
+    readonly rotationAspect?: number;
+  },
 ): CommitNoiseTransformResult {
   const snapshot = endNoiseTransformDrag();
   if (!snapshot) {
@@ -370,6 +458,7 @@ export function commitActiveNoiseTransformDrag(
     pose: snapshot.pose,
     originPose: snapshot.originPose,
     mode: options?.mode ?? snapshot.commitMode,
+    rotationAspect: options?.rotationAspect,
     label: options?.label,
   });
 }

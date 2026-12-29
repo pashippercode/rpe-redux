@@ -9,6 +9,7 @@
  */
 /* eslint-disable max-lines -- single/multi noise layout, ready-flash bars, easing curves, and hit rects share one canvas pass. */
 import {
+  isBlockAreaInverted,
   isUnitSizeNoiseArea,
   type BlockArea,
   type BlockAreaEvent,
@@ -260,13 +261,13 @@ function projectVisibleBarSpan(
 function resolveVisibleTracks(
   visibleTracks?: readonly NoiseTimelineTrackId[],
 ): readonly NoiseTimelineTrackId[] {
-  const source = visibleTracks?.length ? visibleTracks : editorMultiLineNoiseTracks.get();
+  const source = visibleTracks !== undefined ? visibleTracks : editorMultiLineNoiseTracks.get();
   if (!source.length) {
-    return NOISE_TIMELINE_TRACKS;
+    return [];
   }
   const allowed = new Set<NoiseTimelineTrackId>(source);
   const ordered = NOISE_TIMELINE_TRACKS.filter((track) => allowed.has(track));
-  return ordered.length ? ordered : NOISE_TIMELINE_TRACKS;
+  return ordered;
 }
 
 function panelLayoutOf(
@@ -571,7 +572,7 @@ function drawActiveColumn(
     if (rawTop >= fieldTop) {
       ctx.fillRect(col.barX, y, col.barWidth, 1.5);
     }
-    if (panel.area.isInvert && col.barWidth >= 6 && h >= 8) {
+    if (isBlockAreaInverted(panel.area) && col.barWidth >= 6 && h >= 8) {
       ctx.strokeStyle = rgba(areaRgb, 0.92);
       ctx.lineWidth = 1;
       ctx.setLineDash([4, 3]);
@@ -773,9 +774,9 @@ function drawTrackColumn(
     ctx.save();
     ctx.fillStyle = rgba(hookedTint, entry.selected ? 0.5 : 0.34);
     ctx.fillRect(col.barX, y, col.barWidth, h);
-    ctx.strokeStyle = rgba(hookedTint, panel.area.isInvert ? 0.84 : 0.68);
+    ctx.strokeStyle = rgba(hookedTint, isBlockAreaInverted(panel.area) ? 0.84 : 0.68);
     ctx.lineWidth = 1;
-    if (panel.area.isInvert) {
+    if (isBlockAreaInverted(panel.area)) {
       ctx.setLineDash([4, 3]);
     }
     ctx.strokeRect(col.barX + 0.5, y + 0.5, Math.max(0, col.barWidth - 1), Math.max(0, h - 1));
@@ -946,7 +947,7 @@ function drawHeaders(
     ctx.arc(dotX, rowY, 4, 0, Math.PI * 2);
     ctx.fill();
     let badgeReserved = 6;
-    if (panel.area.isInvert && fillW >= 72) {
+    if (isBlockAreaInverted(panel.area) && fillW >= 72) {
       const badge = t("editorPanels.noiseArea.invertBadge");
       ctx.font = microFont;
       const bw = Math.ceil(ctx.measureText(badge).width) + 8;

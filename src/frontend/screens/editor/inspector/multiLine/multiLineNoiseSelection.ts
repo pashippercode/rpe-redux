@@ -7,6 +7,7 @@
  * preventing mixed expressions from hijacking a single-line notes/events view.
  */
 import type { Chart } from "../../../../../core/global/chart/chart.ts";
+import { isBlockAreaInverted } from "../../../../../core/global/chart/noise/blockArea.ts";
 import { blockAreaSelectionKey } from "../../../../../core/edit/noise/blockAreaSelection.ts";
 import type { MultiLineMode } from "../../../../../core/edit/session/session.ts";
 import type { ListSelectionModifiers } from "../../../../../design/patterns/list/listSelection.ts";
@@ -70,7 +71,7 @@ export function buildNoiseSelectionItems(
     key: blockAreaSelectionKey(area, index),
     name: area.Name?.trim() || unnamedLabel(index + 1),
     color: area.color,
-    isInvert: area.isInvert === true,
+    isInvert: isBlockAreaInverted(area),
   }));
 }
 

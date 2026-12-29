@@ -508,6 +508,7 @@ test("malformed noise expressions and unavailable noise lists are refused", () =
     "#2-4(abc)",
     "#2-4(#)",
     "#2-4(1",
+    "1-3(#2)",
     "1-3(1)(2)",
     "() 1-3",
     "()",

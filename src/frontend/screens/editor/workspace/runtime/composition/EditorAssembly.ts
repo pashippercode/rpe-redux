@@ -101,6 +101,7 @@ import {
   selectedBlockAreaId,
 } from "../../../../../../core/edit/noise/blockAreaSelection.ts";
 import { formatNoiseAreaLabel } from "../../../../../../core/global/chart/noise/blockAreaTracks.ts";
+import { isBlockAreaInverted } from "../../../../../../core/global/chart/noise/blockArea.ts";
 import { connectHitTestApi } from "../../../../../../core/edit/hitTest/api.ts";
 import { connectPreviewApi } from "../../../../../../core/edit/preview/api.ts";
 import {
@@ -319,7 +320,7 @@ export function createEditorAssembly(
           name,
           label: formatNoiseAreaLabel(area, index, { fallbackName: fallbackNoiseName }),
           color: area.color,
-          isInvert: Boolean(area.isInvert),
+          isInvert: isBlockAreaInverted(area),
         };
       });
       editorNoiseOptions.set(options);

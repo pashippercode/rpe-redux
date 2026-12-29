@@ -16,12 +16,19 @@ import {
   duplicateBlockArea,
   removeActiveInterval,
   repeatActiveInterval,
+  translateBlockArea,
   updateActiveInterval,
   updateBlockAreaProps,
 } from "../../../core/edit/noise/blockAreaEdits.ts";
 import { createChart, createLine } from "../../../core/global/chart/chart.ts";
-import { BLOCK_AREA_EVENT_TRACKS } from "../../../core/global/chart/noise/blockArea.ts";
-import { DEFAULT_NOISE_READY_FLASH } from "../../../core/global/chart/noise/blockAreaFactory.ts";
+import {
+  BLOCK_AREA_EVENT_TRACKS,
+  isBlockAreaInverted,
+} from "../../../core/global/chart/noise/blockArea.ts";
+import {
+  DEFAULT_NOISE_READY_FLASH,
+  createDefaultBlockArea,
+} from "../../../core/global/chart/noise/blockAreaFactory.ts";
 import {
   NOISE_LINE_FIELD,
   noiseLineSettings,
@@ -416,4 +423,79 @@ test("convertNoiseLineToBlockArea falls back to baking for complex parent motion
   assert.equal(converted.ok, true);
   assert.ok((converted.area?.moveXEvents.length ?? 0) > 0);
   assert.equal(Object.hasOwn(session.chart.judgeLineList[1], NOISE_LINE_FIELD), false);
+});
+
+test("writes canonical inversion and translates move tracks plus explicit anchors atomically", () => {
+  const area = createDefaultBlockArea({ name: "Legacy", width: 300, height: 300 });
+  delete area.isInvert;
+  area.isSubtract = true;
+  area.moveXEvents = [
+    {
+      id: "move-x",
+      startTime: [0, 0, 1],
+      endTime: [4, 0, 1],
+      start: 10,
+      end: 30,
+      easingType: 1,
+    },
+  ];
+  area.moveYEvents = [
+    {
+      id: "move-y",
+      startTime: [0, 0, 1],
+      endTime: [4, 0, 1],
+      start: -5,
+      end: 15,
+      easingType: 1,
+    },
+  ];
+  area.scaleXEvents = [
+    {
+      id: "scale-x",
+      startTime: [0, 0, 1],
+      endTime: [4, 0, 1],
+      start: 1,
+      end: 1,
+      easingType: 1,
+      anchor: { x: -150, y: 0 },
+    },
+  ];
+  area.rotateEvents = [
+    {
+      id: "rotate",
+      startTime: [0, 0, 1],
+      endTime: [4, 0, 1],
+      start: 0,
+      end: 0,
+      easingType: 1,
+      anchor: { x: 120, y: -40 },
+    },
+  ];
+  const session = new EditorSession({ ...createChart(), blockAreaList: [area] });
+
+  assert.equal(updateBlockAreaProps(session, area.id, { isInvert: false }).ok, true);
+  let edited = session.chart.blockAreaList[0];
+  assert.equal(isBlockAreaInverted(edited), false);
+  assert.equal(Object.hasOwn(edited, "isSubtract"), false);
+
+  assert.equal(translateBlockArea(session, area.id, 50, -20).ok, true);
+  edited = session.chart.blockAreaList[0];
+  assert.deepEqual(edited.bottomLeft, { x: -100, y: -170 });
+  assert.deepEqual(edited.topRight, { x: 200, y: 130 });
+  assert.deepEqual(
+    edited.moveXEvents.map((event) => [event.start, event.end]),
+    [[60, 80]],
+  );
+  assert.deepEqual(
+    edited.moveYEvents.map((event) => [event.start, event.end]),
+    [[-25, -5]],
+  );
+  assert.deepEqual(edited.scaleXEvents[0].anchor, { x: -100, y: -20 });
+  assert.deepEqual(edited.rotateEvents[0].anchor, { x: 170, y: -60 });
+  assert.equal(session.travel("undo"), true);
+  assert.deepEqual(session.chart.blockAreaList[0].bottomLeft, { x: -150, y: -150 });
+  assert.deepEqual(session.chart.blockAreaList[0].scaleXEvents[0].anchor, {
+    x: -150,
+    y: 0,
+  });
 });

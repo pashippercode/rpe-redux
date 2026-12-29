@@ -64,7 +64,7 @@ export function selectionPaneSignature(session: EditorSession, eventLayerIndex: 
 /** Number of selected objects in the session's current focus. */
 function selectionCount(session: EditorSession): number {
   if (session.focus === "events") {
-    const noiseCount = session.noiseSelection?.size ?? 0;
+    const noiseCount = session.noiseMode !== "none" ? (session.noiseSelection?.size ?? 0) : 0;
     if (noiseCount > 0) {
       return noiseCount;
     }
@@ -96,7 +96,10 @@ export function resolveSelectionPane(
   let action: SelectionPaneAction = { kind: "none" };
   const curvePane = state.activePane === "curve-preview" || state.activePane === "curve";
   const pointerSelection = state.pointerSelection || session.marqueeSelection === session.focus;
-  const hasNoiseSelection = session.focus === "events" && (session.noiseSelection?.size ?? 0) > 0;
+  const hasNoiseSelection =
+    session.focus === "events" &&
+    session.noiseMode !== "none" &&
+    (session.noiseSelection?.size ?? 0) > 0;
   if (curvePane && !(pointerSelection && count > 0)) {
     // Curve authoring keeps its inspector through anchor picking and stray
     // clicks; a pointer selection of real objects still replaces it.

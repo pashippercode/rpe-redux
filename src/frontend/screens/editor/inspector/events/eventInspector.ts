@@ -221,7 +221,7 @@ export function renderEventInspector(
       timeline,
       state,
     );
-  if (noiseItems.length > 0) {
+  if (noiseItems.length > 0 && session.focus === "events" && session.noiseMode !== "none") {
     timeline.setPreview(null);
     state.selectedCount.set(noiseItems.length);
     const revision = state.beginUpdate();

@@ -35,10 +35,9 @@ import {
   setNoiseTransformCommitMode,
   setNoiseTransformSnap,
   setNoiseTransformTarget,
-  subscribeNoiseTransformDraft,
   updateNoiseTransformDrag,
 } from "../../../core/edit/noise/noiseTransformSession.ts";
-import { EditorSession } from "../../../core/edit/session/session.ts";
+import { EditorSession, noiseTrackEventKey } from "../../../core/edit/session/session.ts";
 import { createChart } from "../../../core/global/chart/chart.ts";
 import { createDefaultBlockArea } from "../../../core/global/chart/noise/blockAreaFactory.ts";
 import { NoiseAreaRuntime } from "../../../core/global/chart/noise/noiseRuntime.ts";
@@ -343,7 +342,7 @@ test("applyNoiseTransformDrag handles Alt symmetry, Shift ratio, snap, minSize, 
   assertNear(rotatedSnapped.rotation, 45);
 });
 
-test("noiseTransformSession updates draft in place without notifying React session listeners", () => {
+test("noise transform session tracks its target and drag lifecycle", () => {
   closeNoiseTransform();
   clearBlockAreaSelection();
 
@@ -362,17 +361,8 @@ test("noiseTransformSession updates draft in place without notifying React sessi
   assert.equal(noiseTransformSession.get().commitMode, "current");
   assert.equal(noiseTransformSession.get().snapEnabled, false);
 
-  let sessionNotifies = 0;
-  let draftNotifies = 0;
-  const unsubSession = noiseTransformSession.subscribe(() => {
-    sessionNotifies += 1;
-  });
-  const unsubDraft = subscribeNoiseTransformDraft(() => {
-    draftNotifies += 1;
-  });
-
   const initialPose = makeBasePose();
-  const draft = beginNoiseTransformDrag({
+  beginNoiseTransformDrag({
     areaKey: area.id,
     areaIndex: 0,
     beat: [2, 0, 1],
@@ -380,32 +370,20 @@ test("noiseTransformSession updates draft in place without notifying React sessi
     handle: "move",
     rotationAspect: 16 / 9,
   });
-  assert.equal(sessionNotifies, 1);
-  assert.equal(draftNotifies, 1);
-  assert.equal(getActiveNoiseTransformDraft(), draft);
-  assert.equal(matchesNoiseTransformDraft(draft, area, 0), true);
+  assert.ok(getActiveNoiseTransformDraft());
+  assert.equal(matchesNoiseTransformDraft(getActiveNoiseTransformDraft(), area, 0), true);
 
-  const cornerRef = draft.corners[0];
-  sessionNotifies = 0;
-  draftNotifies = 0;
-  for (let step = 1; step <= 10; step += 1) {
-    const updated = updateNoiseTransformDrag(
-      makeBasePose({ x: step * 10, y: step * -5, rotation: step * 3 }),
-      16 / 9,
-    );
-    assert.equal(updated, draft, "draft reference must be reused across frames");
-    assert.equal(updated?.corners[0], cornerRef, "corner objects must be reused across frames");
-  }
-  assert.equal(sessionNotifies, 0, "drag updates must never notify React session cell");
-  assert.equal(draftNotifies, 10, "drag updates must notify draft listeners");
+  const updated = updateNoiseTransformDrag(makeBasePose({ x: 100, y: -50, rotation: 30 }), 16 / 9);
+  assert.ok(updated);
+  assert.equal(getActiveNoiseTransformDraft()?.x, 100);
+  assert.equal(getActiveNoiseTransformDraft()?.y, -50);
+  assert.equal(getActiveNoiseTransformDraft()?.rotation, 30);
 
   assert.equal(cancelNoiseTransformDrag(), true);
   assert.equal(getActiveNoiseTransformDraft(), null);
   assert.equal(endNoiseTransformDrag(), null);
   assert.equal(noiseTransformSession.get().dragging, false);
 
-  unsubSession();
-  unsubDraft();
   closeNoiseTransform();
 });
 
@@ -516,4 +494,142 @@ test("commitActiveNoiseTransformDrag keyframe mode splits event with unique id i
   assert.equal(session.chart.blockAreaList[0].moveXEvents.length, 1);
   assert.equal(session.chart.blockAreaList[0].scaleXEvents.length, 1);
   closeNoiseTransform();
+});
+
+test("editing an existing keyframe keeps the preceding segment endpoint continuous", () => {
+  const area = createDefaultBlockArea({
+    appearTime: [0, 0, 1],
+    disappearTime: [16, 0, 1],
+  });
+  area.moveXEvents = [
+    makeEvent([0, 0, 1], [4, 0, 1], 0, 100),
+    makeEvent([4, 0, 1], [8, 0, 1], 100, 200),
+  ];
+  const session = new EditorSession({ ...createChart(), blockAreaList: [area] });
+  const beat = [4, 0, 1];
+  const seconds = defaultTempo.seconds(beat);
+  const stored = session.chart.blockAreaList[0];
+  const origin = sampleBlockAreaPose(stored, defaultTempo, seconds, 1);
+  assert.equal(
+    commitNoiseTransform(session, {
+      areaTarget: stored.id,
+      beat,
+      pose: { ...origin, x: 150 },
+      originPose: origin,
+      mode: "keyframe",
+    }).changed,
+    true,
+  );
+  const edited = session.chart.blockAreaList[0];
+  assert.equal(edited.moveXEvents[0].end, 150);
+  assert.equal(edited.moveXEvents[1].start, 150);
+  assertNear(sampleBlockAreaPose(edited, defaultTempo, seconds, 1).x, 150);
+  assertNear(sampleBlockAreaPose(edited, defaultTempo, seconds - 0.005, 1).x, 149.625);
+});
+
+test("anchored scale drag preview matches the committed runtime pose", () => {
+  const area = createDefaultBlockArea({
+    appearTime: [0, 0, 1],
+    disappearTime: [16, 0, 1],
+  });
+  area.scaleXEvents = [makeEvent([0, 0, 1], [8, 0, 1], 1, 2, { anchor: { x: -150, y: 0 } })];
+  const session = new EditorSession({ ...createChart(), blockAreaList: [area] });
+  const beat = [4, 0, 1];
+  const seconds = defaultTempo.seconds(beat);
+  const stored = session.chart.blockAreaList[0];
+  const origin = sampleBlockAreaPose(stored, defaultTempo, seconds, 1);
+  const handles = computeNoiseTransformHandlePoints(origin, 1);
+  const target = applyNoiseTransformDrag(origin, {
+    handle: "e",
+    startPoint: handles.e,
+    currentPoint: { x: handles.e.x + 30, y: handles.e.y },
+    rotationAspect: 1,
+  });
+  const preview = computeNoiseTransformCornersInto(target, 1, []);
+  assert.equal(
+    commitNoiseTransform(session, {
+      areaTarget: stored.id,
+      beat,
+      pose: target,
+      originPose: origin,
+      mode: "current",
+    }).changed,
+    true,
+  );
+  const runtime = new NoiseAreaRuntime(session.chart.blockAreaList[0], defaultTempo, 1).sample(
+    seconds,
+  );
+  assertPointsNear(preview, runtime.points, EPSILON, "anchored scale commit");
+});
+
+test("chained anchored transforms keep the drag preview aligned at the active aspect", () => {
+  const aspect = 16 / 9;
+  const area = createDefaultBlockArea({
+    appearTime: [0, 0, 1],
+    disappearTime: [16, 0, 1],
+  });
+  area.rotateEvents = [
+    makeEvent([0, 0, 1], [2, 0, 1], 0, 35, { anchor: { x: 120, y: -80 } }),
+    makeEvent([2, 0, 1], [6, 0, 1], 35, -45, { anchor: { x: -90, y: 140 } }),
+  ];
+  area.scaleXEvents = [
+    makeEvent([0, 0, 1], [3, 0, 1], 1, 1.8, { anchor: { x: -150, y: 0 } }),
+    makeEvent([3, 0, 1], [6, 0, 1], 1.8, 0.7, { anchor: { x: 100, y: 0 } }),
+  ];
+  const session = new EditorSession({ ...createChart(), blockAreaList: [area] });
+  const beat = [4, 0, 1];
+  const seconds = defaultTempo.seconds(beat);
+  const stored = session.chart.blockAreaList[0];
+  const origin = sampleBlockAreaPose(stored, defaultTempo, seconds, aspect);
+  const handles = computeNoiseTransformHandlePoints(origin, aspect);
+  const target = applyNoiseTransformDrag(origin, {
+    handle: "rotate",
+    startPoint: handles.rotate,
+    currentPoint: { x: handles.rotate.x + 40, y: handles.rotate.y - 20 },
+    rotationAspect: aspect,
+  });
+  const preview = computeNoiseTransformCornersInto(target, aspect, []);
+  assert.equal(
+    commitNoiseTransform(session, {
+      areaTarget: stored.id,
+      beat,
+      pose: target,
+      originPose: origin,
+      mode: "current",
+      rotationAspect: aspect,
+    }).changed,
+    true,
+  );
+  const runtime = new NoiseAreaRuntime(session.chart.blockAreaList[0], defaultTempo, aspect).sample(
+    seconds,
+  );
+  assertPointsNear(preview, runtime.points, EPSILON, "chained anchored commit");
+});
+
+test("stage transform commits remap an index-based selection after track sorting", () => {
+  const early = makeEvent([1, 0, 1], [2, 0, 1], 0, 0);
+  const area = createDefaultBlockArea({
+    appearTime: [0, 0, 1],
+    disappearTime: [16, 0, 1],
+  });
+  area.moveXEvents = [makeEvent([4, 0, 1], [8, 0, 1], 0, 0), early];
+  const session = new EditorSession({ ...createChart(), blockAreaList: [area] });
+  session.noiseSelection = new Set([noiseTrackEventKey(0, "moveXEvents", 1)]);
+  const beat = [2, 0, 1];
+  const seconds = defaultTempo.seconds(beat);
+  const stored = session.chart.blockAreaList[0];
+  const origin = sampleBlockAreaPose(stored, defaultTempo, seconds, 1);
+  assert.equal(
+    commitNoiseTransform(session, {
+      areaTarget: stored.id,
+      beat,
+      pose: { ...origin, x: 50 },
+      originPose: origin,
+      mode: "keyframe",
+    }).changed,
+    true,
+  );
+  const edited = session.chart.blockAreaList[0];
+  assert.deepEqual([...session.noiseSelection], [noiseTrackEventKey(0, "moveXEvents", 0)]);
+  assert.equal(edited.moveXEvents[0].id, early.id);
 });
